@@ -1,0 +1,32 @@
+---
+BasedOnStyle: Google
+AccessModifierOffset: -4
+AlignConsecutiveDeclarations: "true"
+BinPackArguments: "false"
+BinPackParameters: "false"
+IndentWidth: "4"
+AlignConsecutiveAssignments: "true"
+ColumnLimit: 120
+BreakBeforeBraces: Custom
+AllowShortIfStatementsOnASingleLine: false
+AllowAllArgumentsOnNextLine: true
+AllowShortBlocksOnASingleLine: Always
+AllowShortFunctionsOnASingleLine: None
+IndentPPDirectives: None
+ContinuationIndentWidth: 2
+AlignConsecutiveMacros: true
+AllowShortLoopsOnASingleLine: false
+SortIncludes: false
+BraceWrapping:
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterStruct: true
+  AfterUnion: true
+  AfterExternBlock: false
+  AfterNamespace: true
+  AfterCaseLabel: true
+  AfterFunction: true
+  AfterClass: true
+  AfterObjCDeclaration: true
+  SplitEmptyFunction: true
+  BeforeElse: true

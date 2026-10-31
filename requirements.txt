@@ -1,0 +1,5 @@
+# Host tools for building/flashing:  pip install -r requirements.txt
+# (the ARM GCC toolchain is separate: Arm GNU Toolchain arm-none-eabi 15.2, on PATH)
+cmake>=3.25
+ninja>=1.11
+pyserial>=3.5

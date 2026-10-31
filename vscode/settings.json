@@ -1,0 +1,38 @@
+{
+    "files.autoSave": "onFocusChange",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+    "C_Cpp.default.intelliSenseMode": "gcc-arm",
+    "cmake.configureOnOpen": false,
+    "actionButtons": {
+        "defaultColor": "#ff0034",
+        "reloadButton": "♻️",
+        "loadNpmCommands": false,
+        "commands": [
+            {
+                "name": " 🔨 Build",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py build"
+            },
+            {
+                "name": " 💣 Rebuild",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py rebuild"
+            },
+            {
+                "name": " ⚡ Flash",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py flash"
+            },
+            {
+                "name": " 🧹 Erase",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py erase"
+            },
+            {
+                "name": " 🖥 Monitor",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py monitor"
+            }
+        ]
+    }
+}

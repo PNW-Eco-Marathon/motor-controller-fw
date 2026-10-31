@@ -1,0 +1,26 @@
+build/
+build-*/
+Debug/
+Release/
+*__pycache__*/
+
+# Build products
+*.elf
+*.hex
+*.bin
+*.map
+*.o
+*.obj
+*.d
+CMakeCache.txt
+compile_commands.json
+
+# Logs
+*.log
+
+# IDE
+.vs/
+.cache/
+.vscode/*.log
+.claude/settings.local.json
+.claude/worktrees

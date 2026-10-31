@@ -1,0 +1,12 @@
+teensy_loader_cli - command-line loader for the Teensy HalfKay bootloader
+Copyright PJRC.COM, LLC (Paul Stoffregen). License: GPLv3, see LICENSE_GPL3.txt.
+
+Source:  https://github.com/PaulStoffregen/teensy_loader_cli
+Commit:  03fca4156c244c7ad36bd368cf6e24531dbd566a (2024-02-27), unmodified
+
+windows-x64/teensy_loader_cli.exe was built with mingw-w64 (zig cc, x86_64-windows-gnu):
+    cc -O2 -s -DUSE_WIN32 -o teensy_loader_cli.exe teensy_loader_cli.c -lhid -lsetupapi -lwinmm
+Needs only built-in Windows DLLs (Windows 10/11). No driver install needed.
+
+Linux/macOS: build from source (make) and put teensy_loader_cli on PATH or in this folder.
+Linux also needs PJRC's udev rules: https://www.pjrc.com/teensy/00-teensy.rules

@@ -1,0 +1,157 @@
+{
+    "folders": [
+        {
+            "path": "."
+        }
+    ],
+    "settings": {
+        "files.exclude": {
+            "**/.git": true
+        },
+        "files.autoSave": "onFocusChange",
+        "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+        "actionButtons": {
+            "defaultColor": "#ff0034",
+            "loadNpmCommands": false,
+            "reloadButton": "♻️",
+            "commands": [
+                {
+                    "name": " 🔨 Build",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py build"
+                },
+                {
+                    "name": " 💣 Rebuild",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py rebuild"
+                },
+                {
+                    "name": " ⚡ Flash",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py flash"
+                },
+                {
+                    "name": " 🧹 Erase",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py erase"
+                },
+                {
+                    "name": " 🖥 Monitor",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py monitor"
+                }
+            ]
+        }
+    },
+    "tasks": {
+        "version": "2.0.0",
+        "tasks": [
+            {
+                "label": "Build",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "build"
+                ],
+                "group": {
+                    "kind": "build",
+                    "isDefault": true
+                },
+                "problemMatcher": [
+                    "$gcc"
+                ]
+            },
+            {
+                "label": "Build (Debug -Og)",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "build",
+                    "--debug"
+                ],
+                "group": "build",
+                "problemMatcher": [
+                    "$gcc"
+                ]
+            },
+            {
+                "label": "Rebuild",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "rebuild"
+                ],
+                "group": "build",
+                "problemMatcher": [
+                    "$gcc"
+                ]
+            },
+            {
+                "label": "Flash",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "flash"
+                ],
+                "problemMatcher": [
+                    "$gcc"
+                ]
+            },
+            {
+                "label": "Erase",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "erase"
+                ],
+                "problemMatcher": []
+            },
+            {
+                "label": "Monitor",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "monitor"
+                ],
+                "problemMatcher": [],
+                "presentation": {
+                    "panel": "dedicated",
+                    "focus": true
+                }
+            },
+            {
+                "label": "Flash + Monitor",
+                "dependsOrder": "sequence",
+                "dependsOn": [
+                    "Flash",
+                    "Monitor"
+                ],
+                "problemMatcher": []
+            },
+            {
+                "label": "Tool info",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "info"
+                ],
+                "problemMatcher": []
+            }
+        ]
+    },
+    "extensions": {
+        "recommendations": [
+            "ms-vscode.cpptools",
+            "ms-vscode.cmake-tools",
+            "seunlanlege.action-buttons",
+            "xaver.clang-format"
+        ]
+    }
+}

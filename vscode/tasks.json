@@ -1,0 +1,64 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "build"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Build (Debug -Og)",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "build", "--debug"],
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Rebuild",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "rebuild"],
+            "group": "build",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Flash",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "flash"],
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "Erase",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "erase"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Monitor",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "monitor"],
+            "problemMatcher": [],
+            "presentation": { "panel": "dedicated", "focus": true }
+        },
+        {
+            "label": "Flash + Monitor",
+            "dependsOrder": "sequence",
+            "dependsOn": ["Flash", "Monitor"],
+            "problemMatcher": []
+        },
+        {
+            "label": "Tool info",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "info"],
+            "problemMatcher": []
+        }
+    ]
+}
