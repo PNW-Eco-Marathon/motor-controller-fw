@@ -16,15 +16,53 @@
 /* ---- Pin map (Teensy 4.0) ---------------------------------------------------------- */
 #define BSP_PIN_LED_STATUS 13U /**< On-board orange LED (GPIO2_IO03 / GPIO7 fast), active high */
 
-/* Analog inputs. Teensy 4.0 pins are 3.3 V max - NOT 5 V tolerant.
- * Reserved (keep free): 18/19 = I2C0 SDA/SCL (INA228), 22/23 = CAN1 TX/RX (telemetry). */
+/* All Teensy 4.0 pins are 3.3 V max - NOT 5 V tolerant.
+ * Reserved (keep free): 18/19 = I2C0 SDA/SCL (INA228), 0/1 = CAN2 RX/TX (telemetry).
+ * (CAN1 would be 22/23, but those drive the gate driver on this board.) */
+
+/* Analog inputs */
 #define BSP_PIN_ANALOG_A0 14U /**< A0, pad GPIO_AD_B1_02, ADC1_IN7 / ADC2_IN7 */
+#define BSP_PIN_THROTTLE  15U /**< A1, pad GPIO_AD_B1_03, ADC1_IN8 / ADC2_IN8 */
 
 /** A0 analog input: sensor/current-sense amp output, 0..3.3 V. Sampled on ADC1. */
 extern const hal_adc_input_t BSP_ADC_INPUT_A0;
+/** Throttle (A1). Sampled on ADC2 so it never competes with the ADC1 owner. */
+extern const hal_adc_input_t BSP_ADC_INPUT_THROTTLE;
+
+/* Hall sensors (digital inputs) */
+#define BSP_PIN_HALL_1 6U
+#define BSP_PIN_HALL_2 7U
+#define BSP_PIN_HALL_3 8U
+
+/* Gate driver: H = high side (PWM), L = low side (on/off) */
+#define BSP_PIN_GATE_AH 23U /**< FlexPWM4_1_A */
+#define BSP_PIN_GATE_AL 5U  /**< wired to 20 on the PCB (pin directly opposite) */
+#define BSP_PIN_GATE_BH 22U /**< FlexPWM4_0_A */
+#define BSP_PIN_GATE_BL 9U
+#define BSP_PIN_GATE_CH 4U  /**< FlexPWM2_0_A, wired to 21 on the PCB (pin directly opposite) */
+#define BSP_PIN_GATE_CL 10U
+
+#define BSP_GATE_PWM_MAX 255U /**< high-side duty range 0..255 (8-bit, as analogWrite) */
 
 /* ---- Board bring-up ---------------------------------------------------------------- */
 void bsp_init(void);
+
+/* ---- Gate driver / hall sensors ---------------------------------------------------- */
+/** @brief All six gate pins as outputs, high sides at pwm_freq_hz, everything OFF. */
+void bsp_gate_init(uint32_t pwm_freq_hz);
+
+/**
+ * @brief Drive the six transistors. High sides: duty 0..BSP_GATE_PWM_MAX, low sides: on/off.
+ * Break-before-make: everything that turns off is switched first, then what turns on.
+ * Not reentrant: callers must serialise (motor_control does this).
+ */
+void bsp_gate_write(uint8_t ah, uint8_t bh, uint8_t ch, bool al, bool bl, bool cl);
+
+/** @brief Hall pins as inputs; isr (may be NULL) is called on any edge of any hall pin. */
+void bsp_hall_init(void (*isr)(void));
+
+/** @brief One raw read of the three hall pins: bit0 = HALL_1, bit1 = HALL_2, bit2 = HALL_3. */
+uint8_t bsp_hall_read_raw(void);
 
 /* ---- Status LED -------------------------------------------------------------------- */
 void bsp_led_set(bool on);
@@ -48,5 +86,11 @@ int  bsp_debug_read_char(void);                    /**< -1 if no character avail
 void bsp_debug_write(const char *text);
 void bsp_debug_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void bsp_debug_flush(void);
+
+/**
+ * @brief Make the debug console safe for several tasks: lock/unlock wrap every write.
+ * Installed by rtos_start() (FreeRTOS mutex). Never print from an ISR.
+ */
+void bsp_debug_set_lock(void (*lock)(void), void (*unlock)(void));
 
 #endif  // BSP_H

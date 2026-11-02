@@ -21,6 +21,32 @@ const hal_adc_input_t BSP_ADC_INPUT_A0 = {
     .name    = "A0",
 };
 
+const hal_adc_input_t BSP_ADC_INPUT_THROTTLE = {
+    .adc     = HAL_ADC_2,
+    .channel = 8U, /* GPIO_AD_B1_03 = ADC2_IN8 (also ADC1_IN8) */
+    .pad_ctl = &IOMUXC_SW_PAD_CTL_PAD_GPIO_AD_B1_03,
+    .name    = "throttle",
+};
+
+static void (*s_debug_lock)(void)   = NULL;
+static void (*s_debug_unlock)(void) = NULL;
+
+static void bsp_debug_lock(void)
+{
+    if (s_debug_lock != NULL)
+    {
+        s_debug_lock();
+    }
+}
+
+static void bsp_debug_unlock(void)
+{
+    if (s_debug_unlock != NULL)
+    {
+        s_debug_unlock();
+    }
+}
+
 void bsp_init(void)
 {
     pinMode(BSP_PIN_LED_STATUS, OUTPUT);
@@ -36,6 +62,94 @@ void bsp_led_set(bool on)
 void bsp_led_toggle(void)
 {
     digitalToggleFast(BSP_PIN_LED_STATUS);
+}
+
+void bsp_gate_init(uint32_t pwm_freq_hz)
+{
+    static const uint8_t gate_pins[] = {
+        BSP_PIN_GATE_AH, BSP_PIN_GATE_AL, BSP_PIN_GATE_BH, BSP_PIN_GATE_BL, BSP_PIN_GATE_CH, BSP_PIN_GATE_CL,
+    };
+    for (uint32_t i = 0U; i < (sizeof(gate_pins) / sizeof(gate_pins[0])); i++)
+    {
+        pinMode(gate_pins[i], OUTPUT);
+        digitalWriteFast(gate_pins[i], LOW);
+        analogWriteFrequency(gate_pins[i], (float)pwm_freq_hz);
+    }
+    bsp_gate_write(0U, 0U, 0U, false, false, false);
+}
+
+void bsp_gate_write(uint8_t ah, uint8_t bh, uint8_t ch, bool al, bool bl, bool cl)
+{
+    /* 1) break: switch off everything that must be off */
+    if (ah == 0U)
+    {
+        analogWrite(BSP_PIN_GATE_AH, 0);
+    }
+    if (bh == 0U)
+    {
+        analogWrite(BSP_PIN_GATE_BH, 0);
+    }
+    if (ch == 0U)
+    {
+        analogWrite(BSP_PIN_GATE_CH, 0);
+    }
+    if (!al)
+    {
+        digitalWriteFast(BSP_PIN_GATE_AL, LOW);
+    }
+    if (!bl)
+    {
+        digitalWriteFast(BSP_PIN_GATE_BL, LOW);
+    }
+    if (!cl)
+    {
+        digitalWriteFast(BSP_PIN_GATE_CL, LOW);
+    }
+
+    /* 2) make: switch on the new ones */
+    if (ah != 0U)
+    {
+        analogWrite(BSP_PIN_GATE_AH, ah);
+    }
+    if (bh != 0U)
+    {
+        analogWrite(BSP_PIN_GATE_BH, bh);
+    }
+    if (ch != 0U)
+    {
+        analogWrite(BSP_PIN_GATE_CH, ch);
+    }
+    if (al)
+    {
+        digitalWriteFast(BSP_PIN_GATE_AL, HIGH);
+    }
+    if (bl)
+    {
+        digitalWriteFast(BSP_PIN_GATE_BL, HIGH);
+    }
+    if (cl)
+    {
+        digitalWriteFast(BSP_PIN_GATE_CL, HIGH);
+    }
+}
+
+void bsp_hall_init(void (*isr)(void))
+{
+    pinMode(BSP_PIN_HALL_1, INPUT);
+    pinMode(BSP_PIN_HALL_2, INPUT);
+    pinMode(BSP_PIN_HALL_3, INPUT);
+    if (isr != NULL)
+    {
+        attachInterrupt(BSP_PIN_HALL_1, isr, CHANGE);
+        attachInterrupt(BSP_PIN_HALL_2, isr, CHANGE);
+        attachInterrupt(BSP_PIN_HALL_3, isr, CHANGE);
+    }
+}
+
+uint8_t bsp_hall_read_raw(void)
+{
+    return (uint8_t)((digitalReadFast(BSP_PIN_HALL_1) ? 0x1U : 0x0U) | (digitalReadFast(BSP_PIN_HALL_2) ? 0x2U : 0x0U) |
+                     (digitalReadFast(BSP_PIN_HALL_3) ? 0x4U : 0x0U));
 }
 
 uint32_t bsp_millis(void)
@@ -98,13 +212,21 @@ int bsp_debug_read_char(void)
     return usb_serial_getchar();
 }
 
+void bsp_debug_set_lock(void (*lock)(void), void (*unlock)(void))
+{
+    s_debug_lock   = lock;
+    s_debug_unlock = unlock;
+}
+
 void bsp_debug_write(const char *text)
 {
     if (text == NULL)
     {
         return;
     }
+    bsp_debug_lock();
     (void)usb_serial_write(text, (uint32_t)strlen(text));
+    bsp_debug_unlock();
 }
 
 void bsp_debug_printf(const char *fmt, ...)
@@ -121,7 +243,9 @@ void bsp_debug_printf(const char *fmt, ...)
         return;
     }
     const uint32_t out_len = ((uint32_t)len < sizeof(buffer)) ? (uint32_t)len : (uint32_t)(sizeof(buffer) - 1U);
+    bsp_debug_lock();
     (void)usb_serial_write(buffer, out_len);
+    bsp_debug_unlock();
 }
 
 void bsp_debug_flush(void)

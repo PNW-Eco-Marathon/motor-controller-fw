@@ -8,6 +8,7 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "semphr.h"
 
 #include "bsp.h"
 #include "core_pins.h"
@@ -34,6 +35,25 @@ volatile const char *g_rtos_panic_reason = NULL;
 volatile const char *g_rtos_panic_file   = NULL;
 volatile int         g_rtos_panic_line   = 0;
 
+static SemaphoreHandle_t s_console_mutex = NULL;
+
+/* Console lock: only meaningful once the scheduler runs (before that there is one context) */
+static void rtos_console_lock(void)
+{
+    if ((s_console_mutex != NULL) && (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING))
+    {
+        (void)xSemaphoreTake(s_console_mutex, portMAX_DELAY);
+    }
+}
+
+static void rtos_console_unlock(void)
+{
+    if ((s_console_mutex != NULL) && (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING))
+    {
+        (void)xSemaphoreGive(s_console_mutex);
+    }
+}
+
 /* -------------------------------------------------------------------------------------- */
 static void rtos_systick_isr(void)
 {
@@ -56,6 +76,13 @@ void vPortSetupTimerInterrupt(void)
 
 void rtos_start(void)
 {
+    s_console_mutex = xSemaphoreCreateMutex();
+    if (s_console_mutex == NULL)
+    {
+        rtos_panic("console mutex", __FILE__, __LINE__);
+    }
+    bsp_debug_set_lock(rtos_console_lock, rtos_console_unlock);
+
     __disable_irq();
     _VectorsRam[VECTOR_INDEX_INITIAL_SP] = (void (*)(void))(&_estack);
     _VectorsRam[VECTOR_INDEX_SVC]        = vPortSVCHandler;
