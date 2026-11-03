@@ -26,7 +26,7 @@ static void led_task(void *arg)
     }
 }
 
-static void hello_task(void *arg)
+static void print_task(void *arg)
 {
     (void)arg;
     TickType_t last_wake = xTaskGetTickCount();
@@ -37,13 +37,14 @@ static void hello_task(void *arg)
         motor_snapshot_t        mc;
         current_measurement_get_snapshot(&cm);
         motor_control_get_snapshot(&mc);
-        bsp_debug_printf("[%10lu ms] Hello from RTOS  A0=%4u %.3f V (filt %.3f V) %s\r\n",
+        bsp_debug_printf("[%10lu ms] ADC : A0 Raw: %4u  Volts: %.3f V (filt %.3f V) %s Current : %.3f mA\r\n",
                          (unsigned long)bsp_millis(),
                          (unsigned)cm.raw,
                          (double)cm.volts,
                          (double)cm.volts_filt,
-                         cm.adc_ok ? "" : "ADC ERROR");
-        bsp_debug_printf("               motor: thr=%3u (adc %4u) hall=%u state=%u edges=%lu %s\r\n",
+                         cm.adc_ok ? "" : "ADC ERROR",
+                         (double)cm.milliamps);
+        bsp_debug_printf("               MOTOR : thr=%3u (adc %4u) hall=%u state=%u edges=%lu %s\r\n",
                          (unsigned)mc.throttle,
                          (unsigned)mc.throttle_adc10,
                          (unsigned)mc.hall,
@@ -70,7 +71,7 @@ int main(void)
     (void)current_measurement_init(); /* failure is reported as "ADC ERROR" by hello_task */
 
     create_task(led_task, "led", LED_STACK_WORDS, LED_PRIORITY);
-    create_task(hello_task, "hello", HELLO_STACK_WORDS, HELLO_PRIORITY);
+    create_task(print_task, "print", HELLO_STACK_WORDS, HELLO_PRIORITY);
     create_task(current_measurement_task, "current_meas", CURRENT_MEAS_STACK_WORDS, CURRENT_MEAS_PRIORITY);
     create_task(motor_control_task, "motor", MOTOR_CONTROL_STACK_WORDS, MOTOR_CONTROL_PRIORITY);
     rtos_start(); /* never returns */

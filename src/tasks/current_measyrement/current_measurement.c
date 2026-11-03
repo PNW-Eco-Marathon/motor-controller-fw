@@ -12,11 +12,14 @@
 #include "bsp.h"
 #include "hal_adc.h"
 
+#define REFERENCE_VOLTAGE_V (5)
 #define CURRENT_MEAS_FILTER_ALPHA 0.05f /* low-pass: tau ~ 20 samples = 20 ms */
+#define CURRENT_MEAS_SHUNT_RESISTANCE_OHMS 0.1667f /* example shunt resistance in ohms */
 
 static current_meas_snapshot_t s_snapshot;       /* written by the task only */
 static volatile bool           s_reset_minmax_request = false;
 static bool                    s_adc_init_ok          = false;
+static float current_meas_raw_to_milliamps(uint16_t raw);
 
 static void current_meas_reset_minmax(current_meas_snapshot_t *m)
 {
@@ -28,6 +31,7 @@ static void current_meas_update(current_meas_snapshot_t *m, uint16_t raw, bool f
 {
     m->raw        = raw;
     m->volts      = hal_adc_raw_to_volts(raw);
+    m->milliamps  = current_meas_raw_to_milliamps(raw);
     m->volts_filt = first_sample ? m->volts : (m->volts_filt + (CURRENT_MEAS_FILTER_ALPHA * (m->volts - m->volts_filt)));
     if (raw < m->raw_min)
     {
@@ -40,6 +44,13 @@ static void current_meas_update(current_meas_snapshot_t *m, uint16_t raw, bool f
     m->sample_count++;
 }
 
+static float current_meas_raw_to_milliamps(uint16_t raw)
+{
+    float volts = hal_adc_raw_to_volts(raw);
+    float volts_half = volts - (REFERENCE_VOLTAGE_V / 2.0f);
+    float milliamps = (volts_half / CURRENT_MEAS_SHUNT_RESISTANCE_OHMS) * 1000.0f;
+    return milliamps;
+}
 bool current_measurement_init(void)
 {
     const hal_adc_config_t adc_config = {.hw_average = HAL_ADC_AVERAGE_4};

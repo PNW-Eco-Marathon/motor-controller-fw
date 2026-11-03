@@ -33,6 +33,7 @@ typedef struct
     uint32_t sample_count;
     uint32_t error_count;
     bool     adc_ok;     /**< ADC init + last read OK */
+    float    milliamps; /**< last reading in milliamps through the shunt */
 } current_meas_snapshot_t;
 
 /** @brief Configure + calibrate ADC1 and the A0 pad. Call before rtos_start(). */

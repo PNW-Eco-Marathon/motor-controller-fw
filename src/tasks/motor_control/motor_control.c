@@ -156,7 +156,7 @@ static void identify_halls(void)
     for (uint8_t i = 0U; i < 6U; i++)
     {
         const uint8_t next_state = (uint8_t)((i + 1U) % 6U);
-        bsp_debug_printf("Going to %u\r\n", (unsigned)i);
+        // bsp_debug_printf("Going to %u\r\n", (unsigned)i);
         for (uint16_t j = 0U; j < MOTOR_IDENTIFY_CYCLES; j++)
         {
             vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1U));
@@ -169,12 +169,12 @@ static void identify_halls(void)
 
     write_pwm(0U, 0U); /* Turn phases off */
 
-    bsp_debug_write("hallToMotor: ");
-    for (uint8_t i = 0U; i < 8U; i++)
-    {
-        bsp_debug_printf("%u, ", (unsigned)s_hall_to_motor[i]);
-    }
-    bsp_debug_write("\r\n");
+    // bsp_debug_write("hallToMotor: ");
+    // for (uint8_t i = 0U; i < 8U; i++)
+    // {
+    //     bsp_debug_printf("%u, ", (unsigned)s_hall_to_motor[i]);
+    // }
+    // bsp_debug_write("\r\n");
 }
 
 static bool hall_table_complete(void)
