@@ -54,6 +54,13 @@
             "problemMatcher": []
         },
         {
+            "label": "Capture current to CSV",
+            "type": "shell",
+            "command": "python",
+            "args": ["${workspaceFolder}/scripts/sem_tool.py", "capture"],
+            "problemMatcher": []
+        },
+        {
             "label": "Tool info",
             "type": "shell",
             "command": "python",

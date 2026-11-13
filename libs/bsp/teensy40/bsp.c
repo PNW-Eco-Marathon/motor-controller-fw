@@ -248,6 +248,18 @@ void bsp_debug_printf(const char *fmt, ...)
     bsp_debug_unlock();
 }
 
+bool bsp_debug_write_bytes(const void *data, uint32_t length)
+{
+    if ((data == NULL) || (length == 0U))
+    {
+        return false;
+    }
+    bsp_debug_lock();
+    const int sent = usb_serial_write(data, length);
+    bsp_debug_unlock();
+    return (sent > 0) && ((uint32_t)sent == length);
+}
+
 void bsp_debug_flush(void)
 {
     usb_serial_flush_output();

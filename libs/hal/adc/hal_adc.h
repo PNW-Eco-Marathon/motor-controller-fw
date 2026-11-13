@@ -4,7 +4,8 @@
  *
  * Chip-level only: no pin numbers here. The BSP describes which pad/channel an input is.
  *
- * Current scope: software-triggered, polled single conversions (measurement task).
+ * Current scope: software-triggered, polled single conversions (measurement task), plus
+ * one-shot timer-paced captures to RAM (PIT -> XBAR -> ADC_ETC -> ADC1 -> DMA).
  * Planned: PWM-triggered paired sampling through XBAR + ADC_ETC for phase currents.
  *
  * Thread safety: an ADC instance has ONE conversion register (HC0). Each ADC instance must
@@ -20,6 +21,7 @@
 #define HAL_ADC_RESOLUTION_BITS 12U
 #define HAL_ADC_MAX_RAW         4095U
 #define HAL_ADC_VREF_V          3.3f /**< Teensy 4.0: ADC reference = 3.3 V supply */
+#define HAL_ADC_CAPTURE_MAX_SAMPLES 512000U /**< limit of one hal_adc_capture_start() */
 
 typedef enum
 {
@@ -34,7 +36,8 @@ typedef enum
     HAL_ADC_ERR_PARAM,
     HAL_ADC_ERR_NOT_INIT,
     HAL_ADC_ERR_CALIBRATION,
-    HAL_ADC_ERR_TIMEOUT
+    HAL_ADC_ERR_TIMEOUT,
+    HAL_ADC_ERR_CAPTURE
 } hal_adc_status_t;
 
 typedef enum
@@ -71,6 +74,29 @@ hal_adc_status_t hal_adc_input_init(const hal_adc_input_t *input);
 
 /** @brief Software-triggered conversion, polled with a timeout (~20 us with 4x averaging). */
 hal_adc_status_t hal_adc_read(const hal_adc_input_t *input, uint16_t *raw);
+
+/**
+ * @brief Start a one-shot capture: one conversion per timer period, stored in buffer by DMA.
+ *
+ * ADC1 only. No CPU or interrupts are used while it runs. Call hal_adc_init() first with the
+ * averaging wanted (conversions must fit in one period), then poll hal_adc_capture_is_done()
+ * and always finish with hal_adc_capture_stop(). hal_adc_read() must not be used on that ADC
+ * in between.
+ *
+ * Uses PIT channel 3 and DMA channel 31; nothing else in the firmware may use them.
+ *
+ * @param buffer  32-byte aligned, and must not share a cache line with other data
+ * @param samples number of 16-bit samples, up to HAL_ADC_CAPTURE_MAX_SAMPLES
+ * @param rate_hz sample rate, derived from the 24 MHz PIT clock
+ */
+hal_adc_status_t hal_adc_capture_start(const hal_adc_input_t *input, uint16_t *buffer, uint32_t samples,
+                                       uint32_t rate_hz);
+
+/** @brief true once the capture has finished, or has stopped on a DMA error. */
+bool hal_adc_capture_is_done(void);
+
+/** @brief Stop the trigger and DMA and make the buffer readable. Reports any DMA error. */
+hal_adc_status_t hal_adc_capture_stop(void);
 
 /** @brief Raw counts -> volts at the pin. */
 float hal_adc_raw_to_volts(uint16_t raw);

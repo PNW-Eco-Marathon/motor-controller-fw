@@ -12,6 +12,35 @@
 #define HAL_ADC_CALIBRATION_TIMEOUT_CYCLES (600000U * 50U)   /* 50 ms @ 600 MHz */
 #define HAL_ADC_MAX_CHANNEL                15U
 
+/* ---- capture: PIT3 -> XBAR -> ADC_ETC trigger 0 -> ADC1 -> DMA channel 31 ---- */
+#define HAL_ADC_CAPTURE_PIT_CLOCK_HZ       24000000U   /* PERCLK = 24 MHz oscillator (core startup.c) */
+#define HAL_ADC_CAPTURE_DMA_CHANNEL        31U
+#define HAL_ADC_CAPTURE_DMA_TCD_BASE       0x400E9000U /* same address the core's DMAChannel uses */
+#define HAL_ADC_CAPTURE_ETC_TRIGGER        0U          /* ADC_ETC triggers 0..3 drive ADC1 */
+#define HAL_ADC_CAPTURE_HC_EXTERNAL        16U         /* ADCH value: channel selected by ADC_ETC */
+#define HAL_ADC_CAPTURE_SAMPLES_PER_TCD    32000U      /* one TCD is limited to 32767 transfers */
+#define HAL_ADC_CAPTURE_MAX_TCDS           (HAL_ADC_CAPTURE_MAX_SAMPLES / HAL_ADC_CAPTURE_SAMPLES_PER_TCD)
+
+/* eDMA transfer control descriptor, hardware layout */
+typedef struct
+{
+    uint32_t saddr;
+    int16_t  soff;
+    uint16_t attr;
+    uint32_t nbytes;
+    int32_t  slast;
+    uint32_t daddr;
+    int16_t  doff;
+    uint16_t citer;
+    int32_t  dlastsga;
+    uint16_t csr;
+    uint16_t biter;
+} hal_adc_dma_tcd_t;
+
+_Static_assert(sizeof(hal_adc_dma_tcd_t) == 32U, "eDMA TCD must be 32 bytes");
+
+void xbar_connect(unsigned int input, unsigned int output); /* Teensy core, pwm.c */
+
 typedef struct
 {
     IMXRT_ADCS_t *regs;
@@ -22,6 +51,9 @@ static hal_adc_instance_data_t s_adc[HAL_ADC_COUNT] = {
     [HAL_ADC_1] = {.regs = &IMXRT_ADC1, .initialised = false},
     [HAL_ADC_2] = {.regs = &IMXRT_ADC2, .initialised = false},
 };
+
+static uint16_t *s_capture_buffer = NULL;
+static uint32_t  s_capture_bytes  = 0U;
 
 static bool hal_adc_wait(volatile uint32_t *reg, uint32_t mask, bool wait_for_set, uint32_t timeout_cycles)
 {
@@ -124,6 +156,152 @@ hal_adc_status_t hal_adc_read(const hal_adc_input_t *input, uint16_t *raw)
     return HAL_ADC_OK;
 }
 
+hal_adc_status_t hal_adc_capture_start(const hal_adc_input_t *input, uint16_t *buffer, uint32_t samples,
+                                       uint32_t rate_hz)
+{
+    /* Scatter-gather list: a capture longer than one TCD continues through these (DTCM: not cached) */
+    static hal_adc_dma_tcd_t s_tcds[HAL_ADC_CAPTURE_MAX_TCDS] __attribute__((aligned(32)));
+
+    if ((input == NULL) || (buffer == NULL) || (input->adc != HAL_ADC_1) || (input->channel > HAL_ADC_MAX_CHANNEL) ||
+        (samples == 0U) || (samples > HAL_ADC_CAPTURE_MAX_SAMPLES) || (rate_hz == 0U) ||
+        (rate_hz > (HAL_ADC_CAPTURE_PIT_CLOCK_HZ / 2U)) || (((uint32_t)buffer & 31U) != 0U))
+    {
+        return HAL_ADC_ERR_PARAM;
+    }
+    if (!s_adc[HAL_ADC_1].initialised)
+    {
+        return HAL_ADC_ERR_NOT_INIT;
+    }
+
+    IMXRT_ADCS_t *regs = s_adc[HAL_ADC_1].regs;
+
+    /* Nothing cached may be written back over the samples later */
+    arm_dcache_delete(buffer, samples * sizeof(uint16_t));
+    s_capture_buffer = buffer;
+    s_capture_bytes  = samples * sizeof(uint16_t);
+
+    /* Build the DMA list: one 16-bit transfer from R0 per conversion */
+    uint32_t  tcd_count = 0U;
+    uint32_t  remaining = samples;
+    uint16_t *dest      = buffer;
+    while (remaining > 0U)
+    {
+        const uint32_t     count = (remaining > HAL_ADC_CAPTURE_SAMPLES_PER_TCD) ? HAL_ADC_CAPTURE_SAMPLES_PER_TCD : remaining;
+        hal_adc_dma_tcd_t *tcd   = &s_tcds[tcd_count];
+
+        tcd->saddr  = (uint32_t)&regs->R0;
+        tcd->soff   = 0;
+        tcd->attr   = (uint16_t)(DMA_TCD_ATTR_SSIZE(DMA_TCD_ATTR_SIZE_16BIT) | DMA_TCD_ATTR_DSIZE(DMA_TCD_ATTR_SIZE_16BIT));
+        tcd->nbytes = sizeof(uint16_t);
+        tcd->slast  = 0;
+        tcd->daddr  = (uint32_t)dest;
+        tcd->doff   = (int16_t)sizeof(uint16_t);
+        tcd->citer  = (uint16_t)count;
+        tcd->biter  = (uint16_t)count;
+
+        remaining -= count;
+        dest += count;
+        tcd_count++;
+
+        if (remaining > 0U)
+        {
+            tcd->dlastsga = (int32_t)(uint32_t)&s_tcds[tcd_count]; /* continue with the next TCD */
+            tcd->csr      = DMA_TCD_CSR_ESG;
+        }
+        else
+        {
+            tcd->dlastsga = 0;
+            tcd->csr      = DMA_TCD_CSR_DREQ; /* last one: hardware clears the channel's request enable */
+        }
+    }
+
+    /* DMA channel, set up the same way as the core's DMAChannel::begin() */
+    CCM_CCGR5 |= CCM_CCGR5_DMA(CCM_CCGR_ON);
+    DMA_CR   = DMA_CR_GRP1PRI | DMA_CR_EMLM | DMA_CR_EDBG;
+    DMA_CERQ = HAL_ADC_CAPTURE_DMA_CHANNEL;
+    DMA_CERR = HAL_ADC_CAPTURE_DMA_CHANNEL;
+    DMA_CINT = HAL_ADC_CAPTURE_DMA_CHANNEL;
+
+    volatile hal_adc_dma_tcd_t *hw =
+        (volatile hal_adc_dma_tcd_t *)(HAL_ADC_CAPTURE_DMA_TCD_BASE + (HAL_ADC_CAPTURE_DMA_CHANNEL * 32U));
+    hw->csr      = 0U; /* also clears DONE from an earlier capture; required before setting ESG */
+    hw->saddr    = s_tcds[0].saddr;
+    hw->soff     = s_tcds[0].soff;
+    hw->attr     = s_tcds[0].attr;
+    hw->nbytes   = s_tcds[0].nbytes;
+    hw->slast    = s_tcds[0].slast;
+    hw->daddr    = s_tcds[0].daddr;
+    hw->doff     = s_tcds[0].doff;
+    hw->citer    = s_tcds[0].citer;
+    hw->biter    = s_tcds[0].biter;
+    hw->dlastsga = s_tcds[0].dlastsga;
+    asm volatile("dsb" : : : "memory"); /* the list must be in place before DMA can load it */
+    hw->csr = s_tcds[0].csr;
+
+    /* ADC: conversions start from the hardware trigger and request DMA when complete */
+    regs->CFG |= ADC_CFG_ADTRG;
+    regs->GC |= ADC_GC_DMAEN;
+    (void)regs->R0; /* drop any stale result so it cannot become sample 0 */
+
+    DMAMUX_CHCFG31 = DMAMUX_SOURCE_ADC1 | DMAMUX_CHCFG_ENBL;
+    DMA_SERQ       = HAL_ADC_CAPTURE_DMA_CHANNEL;
+
+    /* Trigger path: PIT3 -> XBAR -> ADC_ETC trigger 0 -> ADC1 HC0 on the wanted channel */
+    CCM_CCGR2 |= CCM_CCGR2_XBAR1(CCM_CCGR_ON);
+    xbar_connect(XBARA1_IN_PIT_TRIGGER3, XBARA1_OUT_ADC_ETC_TRIG00 + HAL_ADC_CAPTURE_ETC_TRIGGER);
+
+    if ((ADC_ETC_CTRL & ADC_ETC_CTRL_SOFTRST) != 0U)
+    {
+        ADC_ETC_CTRL &= ~ADC_ETC_CTRL_SOFTRST; /* ADC_ETC comes out of reset held in soft reset */
+    }
+    ADC_ETC_CTRL |= ADC_ETC_CTRL_TSC_BYPASS | ADC_ETC_CTRL_TRIG_ENABLE(1U << HAL_ADC_CAPTURE_ETC_TRIGGER);
+    IMXRT_ADC_ETC.TRIG[HAL_ADC_CAPTURE_ETC_TRIGGER].CTRL = ADC_ETC_TRIG_CTRL_TRIG_CHAIN(0U);
+    IMXRT_ADC_ETC.TRIG[HAL_ADC_CAPTURE_ETC_TRIGGER].CHAIN_1_0 =
+        ADC_ETC_TRIG_CHAIN_HWTS0(1U) | ADC_ETC_TRIG_CHAIN_CSEL0(input->channel);
+    regs->HC0 = ADC_HC_ADCH(HAL_ADC_CAPTURE_HC_EXTERNAL);
+
+    /* Last: start the timer, which starts the conversions */
+    CCM_CCGR1 |= CCM_CCGR1_PIT(CCM_CCGR_ON);
+    PIT_MCR    = 0U;
+    PIT_TCTRL3 = 0U;
+    PIT_LDVAL3 = (HAL_ADC_CAPTURE_PIT_CLOCK_HZ / rate_hz) - 1U;
+    PIT_TCTRL3 = PIT_TCTRL_TEN;
+
+    return HAL_ADC_OK;
+}
+
+bool hal_adc_capture_is_done(void)
+{
+    const uint32_t channel_bit = 1UL << HAL_ADC_CAPTURE_DMA_CHANNEL;
+    return ((DMA_ERQ & channel_bit) == 0U) || ((DMA_ERR & channel_bit) != 0U);
+}
+
+hal_adc_status_t hal_adc_capture_stop(void)
+{
+    IMXRT_ADCS_t *regs = s_adc[HAL_ADC_1].regs;
+
+    PIT_TCTRL3 = 0U;
+    ADC_ETC_CTRL &= ~ADC_ETC_CTRL_TRIG_ENABLE(1U << HAL_ADC_CAPTURE_ETC_TRIGGER);
+    IMXRT_ADC_ETC.TRIG[HAL_ADC_CAPTURE_ETC_TRIGGER].CHAIN_1_0 = 0U;
+
+    DMA_CERQ       = HAL_ADC_CAPTURE_DMA_CHANNEL;
+    DMAMUX_CHCFG31 = 0U;
+    regs->GC &= ~ADC_GC_DMAEN;
+    regs->CFG &= ~ADC_CFG_ADTRG;
+
+    const bool dma_error = (DMA_ERR & (1UL << HAL_ADC_CAPTURE_DMA_CHANNEL)) != 0U;
+    DMA_CERR = HAL_ADC_CAPTURE_DMA_CHANNEL;
+
+    /* DMA wrote to memory directly: the CPU must not read older cached data */
+    if (s_capture_buffer != NULL)
+    {
+        arm_dcache_delete(s_capture_buffer, s_capture_bytes);
+        s_capture_buffer = NULL;
+    }
+
+    return dma_error ? HAL_ADC_ERR_CAPTURE : HAL_ADC_OK;
+}
+
 float hal_adc_raw_to_volts(uint16_t raw)
 {
     return ((float)raw * HAL_ADC_VREF_V) / (float)HAL_ADC_MAX_RAW;
@@ -143,6 +321,8 @@ const char *hal_adc_status_str(hal_adc_status_t status)
             return "calibration failed";
         case HAL_ADC_ERR_TIMEOUT:
             return "timeout";
+        case HAL_ADC_ERR_CAPTURE:
+            return "capture DMA error";
         default:
             return "unknown";
     }

@@ -39,6 +39,11 @@
                     "name": " 🖥 Monitor",
                     "color": "white",
                     "command": "python ${workspaceFolder}/scripts/sem_tool.py monitor"
+                },
+                {
+                    "name": " 💾 Capture",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py capture"
                 }
             ]
         }
@@ -131,6 +136,16 @@
                 "dependsOn": [
                     "Flash",
                     "Monitor"
+                ],
+                "problemMatcher": []
+            },
+            {
+                "label": "Capture current to CSV",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "capture"
                 ],
                 "problemMatcher": []
             },

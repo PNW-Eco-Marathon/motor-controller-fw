@@ -8,6 +8,7 @@ sem_tool.py - build / flash / erase / monitor for the SEM motor controller (Teen
     python scripts/sem_tool.py flash   [--no-build]
     python scripts/sem_tool.py erase   [--no-build]
     python scripts/sem_tool.py monitor [--port COM5]
+    python scripts/sem_tool.py capture [--port COM5]   (saves current samples to captures/*.csv)
     python scripts/sem_tool.py info
     python scripts/sem_tool.py setup-vscode   (copies vscode/*.json -> .vscode/)
 
@@ -34,6 +35,14 @@ TEENSY_VID = 0x16C0
 EXE = ".exe" if os.name == "nt" else ""
 FLASH_SIZE_KB = 1984  # Teensy 4.0 program flash
 
+CAPTURE_DIR = os.path.join(ROOT, "captures")
+CAPTURE_TIMEOUT_S = 20
+# Must match current_meas_raw_to_milliamps() in current_measurement.c
+CAPTURE_ADC_VREF_V = 3.3
+CAPTURE_ADC_MAX_RAW = 4095
+CAPTURE_SENSOR_MIDPOINT_V = 2.5
+CAPTURE_SHUNT_OHMS = 0.1667
+
 # Emoji output must never crash the tool (e.g. output piped through cmake on a cp1252 console)
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -48,6 +57,7 @@ RESULT_STYLE = {
     "clean":        ("🗑️", "CLEAN"),
     "flash":        ("⚡", "FLASH"),
     "erase":        ("🧹", "ERASE"),
+    "capture":      ("💾", "CAPTURE"),
     "setup-vscode": ("🛠️", "VS CODE SETUP"),
 }
 
@@ -225,6 +235,89 @@ def monitor(port, baud):
 
 
 # --------------------------------------------------------------------------------------
+# capture: ask the board for one current capture and save it as a CSV file
+# --------------------------------------------------------------------------------------
+def capture(port):
+    import csv
+    import struct
+    from datetime import datetime
+
+    import serial
+
+    port = port or find_teensy_port()
+    if not port:
+        log("no Teensy serial port found (is it plugged in and running the firmware?)")
+        sys.exit(1)
+
+    try:
+        link = serial.Serial(port, 115200, timeout=1)
+    except serial.SerialException:
+        log(f"{port} is in use: close the serial monitor (Ctrl+] in its terminal) and try again")
+        sys.exit(1)
+
+    with link:
+        link.reset_input_buffer()
+        link.write(b"c")
+        log("capturing current...")
+
+        # Normal status text can arrive first: skip everything before the header line
+        received = b""
+        header = None
+        deadline = time.monotonic() + CAPTURE_TIMEOUT_S
+        while header is None and time.monotonic() < deadline:
+            received += link.read(4096)
+            start = received.find(b"SEMCAP")
+            end = received.find(b"\r\n", start) if start >= 0 else -1
+            if end >= 0:
+                header = received[start:end].decode("ascii", "replace")
+                received = received[end + 2:]
+        if header is None:
+            log("no capture received: flash the latest firmware and try again")
+            sys.exit(1)
+        if header.startswith("SEMCAP_ERR"):
+            log("the board reported that the capture failed")
+            sys.exit(1)
+
+        _, count, rate_hz, elapsed_ms, checksum = header.split(",")
+        count, rate_hz, elapsed_ms, checksum = int(count), int(rate_hz), int(elapsed_ms), int(checksum)
+
+        log("transferring...")
+        needed = count * 2
+        deadline = time.monotonic() + CAPTURE_TIMEOUT_S
+        while len(received) < needed and time.monotonic() < deadline:
+            received += link.read(65536)
+
+    if len(received) < needed:
+        log(f"transfer incomplete: got {len(received)} of {needed} bytes. Nothing was saved.")
+        sys.exit(1)
+
+    samples = struct.unpack(f"<{count}H", received[:needed])
+    if (sum(samples) & 0xFFFFFFFF) != checksum:
+        log("data was corrupted during transfer. Nothing was saved.")
+        sys.exit(1)
+
+    # The board measures the capture time, so a slower real rate still gets a correct time column
+    measured_hz = count / (elapsed_ms / 1000.0) if elapsed_ms > 0 else float(rate_hz)
+    sample_hz = rate_hz
+    if abs(measured_hz - rate_hz) > (rate_hz * 0.01):
+        log(f"WARNING: sampled at about {measured_hz:.0f} Hz instead of {rate_hz} Hz")
+        sample_hz = measured_hz
+
+    os.makedirs(CAPTURE_DIR, exist_ok=True)
+    path = os.path.join(CAPTURE_DIR, datetime.now().strftime("current_%Y%m%d_%H%M%S.csv"))
+    with open(path, "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["time_s", "raw", "volts", "amps"])
+        for i, raw in enumerate(samples):
+            volts = raw * CAPTURE_ADC_VREF_V / CAPTURE_ADC_MAX_RAW
+            amps = (volts - CAPTURE_SENSOR_MIDPOINT_V) / CAPTURE_SHUNT_OHMS
+            out.writerow([f"{i / sample_hz:.7f}", raw, f"{volts:.4f}", f"{amps:.3f}"])
+
+    log(f"saved {count} samples ({count / sample_hz:.1f} s at {sample_hz:.0f} Hz) to:")
+    log(f"  {path}")
+
+
+# --------------------------------------------------------------------------------------
 # result banner
 # --------------------------------------------------------------------------------------
 def find_objdump(build_dir):
@@ -327,11 +420,11 @@ def info():
 
 def main():
     ap = argparse.ArgumentParser(description="SEM motor controller build tool (Teensy 4.0)")
-    ap.add_argument("command", choices=["build", "rebuild", "clean", "flash", "erase", "monitor", "info", "setup-vscode"])
+    ap.add_argument("command", choices=["build", "rebuild", "clean", "flash", "erase", "monitor", "capture", "info", "setup-vscode"])
     ap.add_argument("--build-dir", default=DEFAULT_BUILD_DIR)
     ap.add_argument("--debug", action="store_true", help="Debug build (-Og) instead of Release (-O2)")
     ap.add_argument("--no-build", action="store_true", help="flash/erase: don't build first")
-    ap.add_argument("--port", default=None, help="monitor: serial port (auto-detected)")
+    ap.add_argument("--port", default=None, help="monitor/capture: serial port (auto-detected)")
     ap.add_argument("--baud", type=int, default=115200)
     args = ap.parse_args()
 
@@ -385,6 +478,8 @@ def run_command(args, bdir, build_type):
         load_hex(os.path.join(bdir, BLANK + ".hex"))
     elif args.command == "monitor":
         monitor(args.port, args.baud)
+    elif args.command == "capture":
+        capture(args.port)
     elif args.command == "info":
         info()
     elif args.command == "setup-vscode":

@@ -15,6 +15,9 @@ Release/
 CMakeCache.txt
 compile_commands.json
 
+# Current captures (CSV files saved by sem_tool.py capture)
+captures/
+
 # Logs
 *.log
 

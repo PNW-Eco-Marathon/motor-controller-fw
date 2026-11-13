@@ -32,6 +32,11 @@
                 "name": " 🖥 Monitor",
                 "color": "white",
                 "command": "python ${workspaceFolder}/scripts/sem_tool.py monitor"
+            },
+            {
+                "name": " 💾 Capture",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py capture"
             }
         ]
     }

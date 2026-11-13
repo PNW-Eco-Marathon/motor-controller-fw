@@ -85,6 +85,7 @@ bool bsp_debug_wait_for_host(uint32_t timeout_ms); /**< wait up to timeout_ms fo
 int  bsp_debug_read_char(void);                    /**< -1 if no character available */
 void bsp_debug_write(const char *text);
 void bsp_debug_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+bool bsp_debug_write_bytes(const void *data, uint32_t length); /**< raw binary; false if not all sent */
 void bsp_debug_flush(void);
 
 /**

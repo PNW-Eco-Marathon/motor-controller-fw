@@ -13,6 +13,9 @@
 #define LED_PRIORITY      1U
 #define HELLO_PRIORITY    2U
 
+#define CAPTURE_COMMAND_CHAR 'c'   /* sent by scripts/capture_current.m */
+#define CAPTURE_USB_CHUNK    4096U /* bytes per USB write */
+
 /* ---- tasks -------------------------------------------------------------------------- */
 static void led_task(void *arg)
 {
@@ -26,6 +29,60 @@ static void led_task(void *arg)
     }
 }
 
+/* Text header, then count x uint16 little-endian. This task is the only USB writer while it runs. */
+static void capture_send(const current_meas_capture_t *capture)
+{
+    bsp_debug_printf("SEMCAP,%lu,%lu,%lu,%lu\r\n",
+                     (unsigned long)capture->count,
+                     (unsigned long)capture->rate_hz,
+                     (unsigned long)capture->elapsed_ms,
+                     (unsigned long)capture->checksum);
+
+    const uint8_t *data      = (const uint8_t *)capture->samples;
+    uint32_t       remaining = capture->count * sizeof(capture->samples[0]);
+    while (remaining > 0U)
+    {
+        const uint32_t chunk = (remaining > CAPTURE_USB_CHUNK) ? CAPTURE_USB_CHUNK : remaining;
+        if (!bsp_debug_write_bytes(data, chunk))
+        {
+            break; /* PC stopped reading: the script reports the short transfer */
+        }
+        data += chunk;
+        remaining -= chunk;
+    }
+    bsp_debug_flush();
+}
+
+/* Returns true while a capture is in progress, when normal text must not be printed. */
+static bool capture_service(void)
+{
+    int c;
+    while ((c = bsp_debug_read_char()) >= 0)
+    {
+        if (c == CAPTURE_COMMAND_CHAR)
+        {
+            (void)current_measurement_capture_request();
+        }
+    }
+
+    switch (current_measurement_capture_state())
+    {
+        case CURRENT_MEAS_CAPTURE_IDLE:
+            return false;
+        case CURRENT_MEAS_CAPTURE_READY:
+            capture_send(current_measurement_capture_result());
+            current_measurement_capture_release();
+            return true;
+        case CURRENT_MEAS_CAPTURE_FAILED:
+            bsp_debug_write("SEMCAP_ERR\r\n");
+            bsp_debug_flush();
+            current_measurement_capture_release();
+            return true;
+        default:
+            return true;
+    }
+}
+
 static void print_task(void *arg)
 {
     (void)arg;
@@ -33,6 +90,13 @@ static void print_task(void *arg)
 
     for (;;)
     {
+        if (capture_service())
+        {
+            vTaskDelay(pdMS_TO_TICKS(10U));
+            last_wake = xTaskGetTickCount();
+            continue;
+        }
+
         current_meas_snapshot_t cm;
         motor_snapshot_t        mc;
         current_measurement_get_snapshot(&cm);
