@@ -9,6 +9,7 @@ sem_tool.py - build / flash / erase / monitor for the SEM motor controller (Teen
     python scripts/sem_tool.py erase   [--no-build]
     python scripts/sem_tool.py monitor [--port COM5]
     python scripts/sem_tool.py capture [--port COM5]   (saves current samples to captures/*.csv)
+    python scripts/sem_tool.py stream  [--port COM5] [--seconds 10]   (4 kHz averaged live stream test)
     python scripts/sem_tool.py info
     python scripts/sem_tool.py setup-vscode   (copies vscode/*.json -> .vscode/)
 
@@ -40,8 +41,9 @@ CAPTURE_TIMEOUT_S = 20
 # Must match current_meas_raw_to_milliamps() in current_measurement.c
 CAPTURE_ADC_VREF_V = 3.3
 CAPTURE_ADC_MAX_RAW = 4095
-CAPTURE_SENSOR_MIDPOINT_V = 2.5
-CAPTURE_SHUNT_OHMS = 0.1667
+CAPTURE_SENSOR_MIDPOINT_V = CAPTURE_ADC_VREF_V / 2  # 1.65 V, zero current
+CAPTURE_SHUNT_OHMS = 0.0005  # 0.5 mOhm, same as CURRENT_MEAS_SHUNT_RESISTANCE_OHMS
+CAPTURE_AMP_GAIN = 50.0
 
 # Emoji output must never crash the tool (e.g. output piped through cmake on a cp1252 console)
 for _stream in (sys.stdout, sys.stderr):
@@ -310,11 +312,119 @@ def capture(port):
         out.writerow(["time_s", "raw", "volts", "amps"])
         for i, raw in enumerate(samples):
             volts = raw * CAPTURE_ADC_VREF_V / CAPTURE_ADC_MAX_RAW
-            amps = (volts - CAPTURE_SENSOR_MIDPOINT_V) / CAPTURE_SHUNT_OHMS
+            amps = (volts - CAPTURE_SENSOR_MIDPOINT_V) / (CAPTURE_AMP_GAIN * CAPTURE_SHUNT_OHMS)
             out.writerow([f"{i / sample_hz:.7f}", raw, f"{volts:.4f}", f"{amps:.3f}"])
 
     log(f"saved {count} samples ({count / sample_hz:.1f} s at {sample_hz:.0f} Hz) to:")
     log(f"  {path}")
+
+
+# --------------------------------------------------------------------------------------
+# stream: continuous binary ADC stream test (rate, gaps, sync). Packet format: src/main.c
+# --------------------------------------------------------------------------------------
+STREAM_MAGIC = b"\x5a\xa5"  # u16 0xA55A little-endian
+STREAM_HEADER_LEN = 12      # magic, count, seq, flags, sum
+STREAM_MAX_SAMPLES = 256
+STREAM_FLAG_GAP = 0x0001
+
+
+def stream_parse(buf):
+    """Pull complete packets out of buf. Returns (packets, rest, sync_errors).
+    Each packet is (seq, gap, samples tuple). Bytes before a valid packet are skipped."""
+    import struct
+
+    packets, sync_errors, pos = [], 0, 0
+    while True:
+        start = buf.find(STREAM_MAGIC, pos)
+        if start < 0:
+            # keep a possible half magic at the end
+            return packets, buf[-1:] if buf.endswith(STREAM_MAGIC[:1]) else b"", sync_errors
+        if len(buf) - start < STREAM_HEADER_LEN:
+            return packets, buf[start:], sync_errors
+        _, count, seq, flags, chk = struct.unpack_from("<HHIHH", buf, start)
+        if not (1 <= count <= STREAM_MAX_SAMPLES):
+            sync_errors += 1
+            pos = start + 1
+            continue
+        end = start + STREAM_HEADER_LEN + count * 2
+        if len(buf) < end:
+            return packets, buf[start:], sync_errors
+        samples = struct.unpack_from(f"<{count}H", buf, start + STREAM_HEADER_LEN)
+        if (sum(samples) & 0xFFFF) != chk:
+            sync_errors += 1
+            pos = start + 1
+            continue
+        packets.append((seq, bool(flags & STREAM_FLAG_GAP), samples))
+        pos = end
+
+
+def stream(port, seconds):
+    import serial
+
+    port = port or find_teensy_port()
+    if not port:
+        log("no Teensy serial port found (is it plugged in and running the firmware?)")
+        sys.exit(1)
+    try:
+        link = serial.Serial(port, 115200, timeout=0.05)
+    except serial.SerialException:
+        log(f"{port} is in use: close the serial monitor (Ctrl+] in its terminal) and try again")
+        sys.exit(1)
+
+    with link:
+        link.reset_input_buffer()
+        link.write(b"s")
+
+        # Status text can arrive first: skip everything up to the header line
+        received, rate_hz = b"", None
+        deadline = time.monotonic() + 5
+        while rate_hz is None and time.monotonic() < deadline:
+            received += link.read(4096)
+            if b"SEMSTREAM_ERR" in received:
+                log("the board reported that the stream failed to start")
+                sys.exit(1)
+            start = received.find(b"SEMSTREAM,")
+            end = received.find(b"\r\n", start) if start >= 0 else -1
+            if end >= 0:
+                rate_hz = int(received[start + 10:end])
+                received = received[end + 2:]
+        if rate_hz is None:
+            log("no stream header received: flash the latest firmware and try again")
+            sys.exit(1)
+
+        log(f"streaming at {rate_hz} Hz, Ctrl+C to stop" + (f" (or after {seconds} s)" if seconds else ""))
+        total = gaps = sync_errors = 0
+        expected_seq = None
+        t0 = t_report = time.monotonic()
+        n_report = 0
+        last = 2048
+        try:
+            while not seconds or (time.monotonic() - t0) < seconds:
+                received += link.read(65536)
+                packets, received, errs = stream_parse(received)
+                sync_errors += errs
+                for seq, gap, samples in packets:
+                    if gap or (expected_seq is not None and seq != expected_seq):
+                        gaps += 1
+                    expected_seq = seq + len(samples)
+                    total += len(samples)
+                    n_report += len(samples)
+                    last = samples[-1]
+                now = time.monotonic()
+                if now - t_report >= 1.0:
+                    volts = last * CAPTURE_ADC_VREF_V / CAPTURE_ADC_MAX_RAW
+                    amps = (volts - CAPTURE_SENSOR_MIDPOINT_V) / (CAPTURE_AMP_GAIN * CAPTURE_SHUNT_OHMS)
+                    log(f"{n_report / (now - t_report):8.0f} samples/s  gaps={gaps}  sync_errors={sync_errors}  "
+                        f"last raw={last:4d} ({volts:.3f} V, {amps * 1000:.1f} mA)")
+                    t_report, n_report = now, 0
+        except KeyboardInterrupt:
+            pass
+        finally:
+            link.write(b"x")
+
+    elapsed = time.monotonic() - t0
+    log(f"received {total} samples in {elapsed:.1f} s ({total / max(elapsed, 1e-9):.0f}/s), "
+        f"gaps={gaps}, sync_errors={sync_errors}")
 
 
 # --------------------------------------------------------------------------------------
@@ -420,11 +530,13 @@ def info():
 
 def main():
     ap = argparse.ArgumentParser(description="SEM motor controller build tool (Teensy 4.0)")
-    ap.add_argument("command", choices=["build", "rebuild", "clean", "flash", "erase", "monitor", "capture", "info", "setup-vscode"])
+    ap.add_argument("command", choices=["build", "rebuild", "clean", "flash", "erase", "monitor", "capture", "stream", "info", "setup-vscode"])
     ap.add_argument("--build-dir", default=DEFAULT_BUILD_DIR)
     ap.add_argument("--debug", action="store_true", help="Debug build (-Og) instead of Release (-O2)")
     ap.add_argument("--no-build", action="store_true", help="flash/erase: don't build first")
-    ap.add_argument("--port", default=None, help="monitor/capture: serial port (auto-detected)")
+    ap.add_argument("--target", default=FIRMWARE, help="flash: image to load (e.g. sine_test bench image)")
+    ap.add_argument("--port", default=None, help="monitor/capture/stream: serial port (auto-detected)")
+    ap.add_argument("--seconds", type=float, default=0, help="stream: stop after this many seconds (0 = Ctrl+C)")
     ap.add_argument("--baud", type=int, default=115200)
     args = ap.parse_args()
 
@@ -453,7 +565,7 @@ def main():
     if args.command == "erase":
         details.append("💡 board is blank (LED off), next flash works without the button")
     if args.command in ("build", "rebuild", "flash"):
-        for line in memory_usage_lines(bdir, FIRMWARE):
+        for line in memory_usage_lines(bdir, args.target if args.command == "flash" else FIRMWARE):
             print(line, flush=True)
 
     print_banner(True, args.command, time.monotonic() - start, details)
@@ -469,8 +581,8 @@ def run_command(args, bdir, build_type):
         clean(bdir)
     elif args.command == "flash":
         if not args.no_build:
-            build(bdir, build_type, [FIRMWARE])
-        load_hex(os.path.join(bdir, FIRMWARE + ".hex"))
+            build(bdir, build_type, [args.target])
+        load_hex(os.path.join(bdir, args.target + ".hex"))
     elif args.command == "erase":
         if not args.no_build:
             build(bdir, build_type, [BLANK])
@@ -480,6 +592,8 @@ def run_command(args, bdir, build_type):
         monitor(args.port, args.baud)
     elif args.command == "capture":
         capture(args.port)
+    elif args.command == "stream":
+        stream(args.port, args.seconds)
     elif args.command == "info":
         info()
     elif args.command == "setup-vscode":

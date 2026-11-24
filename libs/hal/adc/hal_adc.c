@@ -54,6 +54,14 @@ static hal_adc_instance_data_t s_adc[HAL_ADC_COUNT] = {
 
 static uint16_t *s_capture_buffer = NULL;
 static uint32_t  s_capture_bytes  = 0U;
+static uint32_t  s_stream_samples = 0U; /* ring length while a stream runs, 0 otherwise */
+
+static void hal_adc_dma_trigger_start(const hal_adc_input_t *input, const hal_adc_dma_tcd_t *first, uint32_t rate_hz);
+
+static volatile hal_adc_dma_tcd_t *hal_adc_dma_hw_tcd(void)
+{
+    return (volatile hal_adc_dma_tcd_t *)(HAL_ADC_CAPTURE_DMA_TCD_BASE + (HAL_ADC_CAPTURE_DMA_CHANNEL * 32U));
+}
 
 static bool hal_adc_wait(volatile uint32_t *reg, uint32_t mask, bool wait_for_set, uint32_t timeout_cycles)
 {
@@ -215,6 +223,16 @@ hal_adc_status_t hal_adc_capture_start(const hal_adc_input_t *input, uint16_t *b
         }
     }
 
+    s_stream_samples = 0U;
+    hal_adc_dma_trigger_start(input, &s_tcds[0], rate_hz);
+    return HAL_ADC_OK;
+}
+
+/* Loads the first TCD into DMA channel 31, then starts PIT3 -> XBAR -> ADC_ETC -> ADC1 conversions */
+static void hal_adc_dma_trigger_start(const hal_adc_input_t *input, const hal_adc_dma_tcd_t *first, uint32_t rate_hz)
+{
+    IMXRT_ADCS_t *regs = s_adc[HAL_ADC_1].regs;
+
     /* DMA channel, set up the same way as the core's DMAChannel::begin() */
     CCM_CCGR5 |= CCM_CCGR5_DMA(CCM_CCGR_ON);
     DMA_CR   = DMA_CR_GRP1PRI | DMA_CR_EMLM | DMA_CR_EDBG;
@@ -222,21 +240,20 @@ hal_adc_status_t hal_adc_capture_start(const hal_adc_input_t *input, uint16_t *b
     DMA_CERR = HAL_ADC_CAPTURE_DMA_CHANNEL;
     DMA_CINT = HAL_ADC_CAPTURE_DMA_CHANNEL;
 
-    volatile hal_adc_dma_tcd_t *hw =
-        (volatile hal_adc_dma_tcd_t *)(HAL_ADC_CAPTURE_DMA_TCD_BASE + (HAL_ADC_CAPTURE_DMA_CHANNEL * 32U));
+    volatile hal_adc_dma_tcd_t *hw = hal_adc_dma_hw_tcd();
     hw->csr      = 0U; /* also clears DONE from an earlier capture; required before setting ESG */
-    hw->saddr    = s_tcds[0].saddr;
-    hw->soff     = s_tcds[0].soff;
-    hw->attr     = s_tcds[0].attr;
-    hw->nbytes   = s_tcds[0].nbytes;
-    hw->slast    = s_tcds[0].slast;
-    hw->daddr    = s_tcds[0].daddr;
-    hw->doff     = s_tcds[0].doff;
-    hw->citer    = s_tcds[0].citer;
-    hw->biter    = s_tcds[0].biter;
-    hw->dlastsga = s_tcds[0].dlastsga;
+    hw->saddr    = first->saddr;
+    hw->soff     = first->soff;
+    hw->attr     = first->attr;
+    hw->nbytes   = first->nbytes;
+    hw->slast    = first->slast;
+    hw->daddr    = first->daddr;
+    hw->doff     = first->doff;
+    hw->citer    = first->citer;
+    hw->biter    = first->biter;
+    hw->dlastsga = first->dlastsga;
     asm volatile("dsb" : : : "memory"); /* the list must be in place before DMA can load it */
-    hw->csr = s_tcds[0].csr;
+    hw->csr = first->csr;
 
     /* ADC: conversions start from the hardware trigger and request DMA when complete */
     regs->CFG |= ADC_CFG_ADTRG;
@@ -266,8 +283,91 @@ hal_adc_status_t hal_adc_capture_start(const hal_adc_input_t *input, uint16_t *b
     PIT_TCTRL3 = 0U;
     PIT_LDVAL3 = (HAL_ADC_CAPTURE_PIT_CLOCK_HZ / rate_hz) - 1U;
     PIT_TCTRL3 = PIT_TCTRL_TEN;
+}
 
+hal_adc_status_t hal_adc_stream_start(const hal_adc_input_t *input, uint16_t *buffer, uint32_t samples,
+                                      uint32_t rate_hz)
+{
+    if ((input == NULL) || (buffer == NULL) || (input->adc != HAL_ADC_1) || (input->channel > HAL_ADC_MAX_CHANNEL) ||
+        (samples == 0U) || (samples > HAL_ADC_STREAM_MAX_SAMPLES) || (rate_hz == 0U) ||
+        (rate_hz > (HAL_ADC_CAPTURE_PIT_CLOCK_HZ / 2U)) || (((uint32_t)buffer & 31U) != 0U))
+    {
+        return HAL_ADC_ERR_PARAM;
+    }
+    if (!s_adc[HAL_ADC_1].initialised)
+    {
+        return HAL_ADC_ERR_NOT_INIT;
+    }
+
+    arm_dcache_delete(buffer, samples * sizeof(uint16_t));
+    s_capture_buffer = buffer;
+    s_capture_bytes  = samples * sizeof(uint16_t);
+    s_stream_samples = samples;
+
+    /* One TCD that rewinds DADDR to the start of the buffer at the end of each major loop.
+     * CSR stays 0: no DREQ, so the channel keeps running until hal_adc_stream_stop(). */
+    static hal_adc_dma_tcd_t s_ring_tcd __attribute__((aligned(32)));
+    s_ring_tcd.saddr    = (uint32_t)&s_adc[HAL_ADC_1].regs->R0;
+    s_ring_tcd.soff     = 0;
+    s_ring_tcd.attr     = (uint16_t)(DMA_TCD_ATTR_SSIZE(DMA_TCD_ATTR_SIZE_16BIT) | DMA_TCD_ATTR_DSIZE(DMA_TCD_ATTR_SIZE_16BIT));
+    s_ring_tcd.nbytes   = sizeof(uint16_t);
+    s_ring_tcd.slast    = 0;
+    s_ring_tcd.daddr    = (uint32_t)buffer;
+    s_ring_tcd.doff     = (int16_t)sizeof(uint16_t);
+    s_ring_tcd.citer    = (uint16_t)samples;
+    s_ring_tcd.biter    = (uint16_t)samples;
+    s_ring_tcd.dlastsga = -(int32_t)(samples * sizeof(uint16_t));
+    s_ring_tcd.csr      = 0U;
+
+    hal_adc_dma_trigger_start(input, &s_ring_tcd, rate_hz);
     return HAL_ADC_OK;
+}
+
+uint32_t hal_adc_stream_write_index(void)
+{
+    if ((s_stream_samples == 0U) || (s_capture_buffer == NULL))
+    {
+        return 0U;
+    }
+    const uint32_t daddr = hal_adc_dma_hw_tcd()->daddr;
+    const uint32_t index = (daddr - (uint32_t)s_capture_buffer) / sizeof(uint16_t);
+    return (index < s_stream_samples) ? index : 0U;
+}
+
+void hal_adc_stream_copy(uint16_t *dst, uint32_t index, uint32_t count)
+{
+    if ((dst == NULL) || (s_stream_samples == 0U) || (s_capture_buffer == NULL) || (count > s_stream_samples))
+    {
+        return;
+    }
+    index %= s_stream_samples;
+    while (count > 0U)
+    {
+        const uint32_t to_end = s_stream_samples - index;
+        const uint32_t n      = (count < to_end) ? count : to_end;
+        const uint16_t *src   = &s_capture_buffer[index];
+
+        /* Only DMA writes the ring, so dropping cached lines loses nothing and forces fresh reads */
+        arm_dcache_delete((void *)src, n * sizeof(uint16_t));
+        for (uint32_t i = 0U; i < n; i++)
+        {
+            dst[i] = (uint16_t)(src[i] & HAL_ADC_MAX_RAW);
+        }
+        dst += n;
+        count -= n;
+        index = 0U;
+    }
+}
+
+bool hal_adc_stream_has_error(void)
+{
+    return (DMA_ERR & (1UL << HAL_ADC_CAPTURE_DMA_CHANNEL)) != 0U;
+}
+
+hal_adc_status_t hal_adc_stream_stop(void)
+{
+    s_stream_samples = 0U;
+    return hal_adc_capture_stop();
 }
 
 bool hal_adc_capture_is_done(void)

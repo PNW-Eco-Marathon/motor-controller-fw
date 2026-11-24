@@ -44,6 +44,11 @@
                     "name": " 💾 Capture",
                     "color": "white",
                     "command": "python ${workspaceFolder}/scripts/sem_tool.py capture"
+                },
+                {
+                    "name": " 🌊 Sine Test",
+                    "color": "white",
+                    "command": "python ${workspaceFolder}/scripts/sem_tool.py flash --target sine_test"
                 }
             ]
         }
@@ -146,6 +151,29 @@
                 "args": [
                     "${workspaceFolder}/scripts/sem_tool.py",
                     "capture"
+                ],
+                "problemMatcher": []
+            },
+            {
+                "label": "Flash Sine Test",
+                "type": "shell",
+                "command": "python",
+                "args": [
+                    "${workspaceFolder}/scripts/sem_tool.py",
+                    "flash",
+                    "--target",
+                    "sine_test"
+                ],
+                "problemMatcher": [
+                    "$gcc"
+                ]
+            },
+            {
+                "label": "Flash Sine Test + Monitor",
+                "dependsOrder": "sequence",
+                "dependsOn": [
+                    "Flash Sine Test",
+                    "Monitor"
                 ],
                 "problemMatcher": []
             },

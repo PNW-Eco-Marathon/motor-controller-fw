@@ -12,9 +12,11 @@
 #include "bsp.h"
 #include "hal_adc.h"
 
-#define REFERENCE_VOLTAGE_V (3.3) /*3.3 max V that can be read by ADC ,Change needed, also need Gain*/
+/* Zero-current output of the sense amp: mid-scale of the 3.3 V ADC range (HAL_ADC_VREF_V) */
+#define CURRENT_MEAS_MIDPOINT_V (HAL_ADC_VREF_V / 2.0f)
 #define CURRENT_MEAS_FILTER_ALPHA 0.05f /* low-pass: tau ~ 20 samples = 20 ms */
-#define CURRENT_MEAS_SHUNT_RESISTANCE_OHMS 0.1667f /* example shunt resistance in ohms */
+#define CURRENT_MEAS_SHUNT_RESISTANCE_OHMS 0.0005f /* example shunt resistance in ohms */
+#define CURRENT_MEAS_AMP_GAIN 50.0f /* current-sense amplifier gain, V/V */
 
 static current_meas_snapshot_t s_snapshot;       /* written by the task only */
 static volatile bool           s_reset_minmax_request = false;
@@ -27,6 +29,37 @@ static volatile current_meas_capture_state_t s_capture_state = CURRENT_MEAS_CAPT
 static current_meas_capture_t                s_capture_result;
 
 _Static_assert((sizeof(s_capture_samples) % 32U) == 0U, "capture buffer must fill whole cache lines");
+
+/* Stream ring: the start of the capture buffer (a capture and a stream never run together) */
+static volatile current_meas_stream_state_t s_stream_state = CURRENT_MEAS_STREAM_OFF;
+static uint32_t   s_stream_read_index;  /* reader only */
+static uint32_t   s_stream_seq;         /* sample number at s_stream_read_index, reader only */
+static TickType_t s_stream_last_read;   /* reader only */
+static bool       s_stream_gap_pending; /* reader only */
+
+_Static_assert(CURRENT_MEAS_STREAM_RING_SAMPLES <= CURRENT_MEAS_CAPTURE_SAMPLES, "ring must fit in the capture buffer");
+_Static_assert(CURRENT_MEAS_STREAM_RING_SAMPLES <= HAL_ADC_STREAM_MAX_SAMPLES, "ring too long for one DMA TCD");
+_Static_assert(((CURRENT_MEAS_STREAM_RING_SAMPLES * 2U) % 32U) == 0U, "ring must fill whole cache lines");
+_Static_assert(((CURRENT_MEAS_STREAM_RING_SAMPLES * 1000ULL) / CURRENT_MEAS_STREAM_RATE_HZ) >
+                   (2U * CURRENT_MEAS_STREAM_MAX_GAP_MS),
+               "ring must hold well over CURRENT_MEAS_STREAM_MAX_GAP_MS of samples");
+_Static_assert((CURRENT_MEAS_STREAM_AVERAGE >= 1U) && (CURRENT_MEAS_STREAM_AVERAGE <= 64U),
+               "average 1..64 raw samples (keeps the block on the stack small)");
+_Static_assert((CURRENT_MEAS_STREAM_RATE_HZ % CURRENT_MEAS_STREAM_AVERAGE) == 0U,
+               "output rate must be a whole number of Hz");
+
+/* Rounded mean of CURRENT_MEAS_STREAM_AVERAGE ring samples starting at index (wraps) */
+static uint16_t current_meas_stream_block_mean(uint32_t index)
+{
+    uint16_t block[CURRENT_MEAS_STREAM_AVERAGE];
+    uint32_t sum = 0U;
+    hal_adc_stream_copy(block, index, CURRENT_MEAS_STREAM_AVERAGE);
+    for (uint32_t i = 0U; i < CURRENT_MEAS_STREAM_AVERAGE; i++)
+    {
+        sum += block[i];
+    }
+    return (uint16_t)((sum + (CURRENT_MEAS_STREAM_AVERAGE / 2U)) / CURRENT_MEAS_STREAM_AVERAGE);
+}
 static float current_meas_raw_to_milliamps(uint16_t raw);
 
 static void current_meas_reset_minmax(current_meas_snapshot_t *m)
@@ -55,8 +88,9 @@ static void current_meas_update(current_meas_snapshot_t *m, uint16_t raw, bool f
 static float current_meas_raw_to_milliamps(uint16_t raw)
 {
     float volts = hal_adc_raw_to_volts(raw);
-    float volts_half = volts - (REFERENCE_VOLTAGE_V / 2.0f);
-    float milliamps = (volts_half / CURRENT_MEAS_SHUNT_RESISTANCE_OHMS) * 1000.0f;
+    float volts_half = volts - CURRENT_MEAS_MIDPOINT_V;
+    /* I = V_out / (gain * R_shunt) */
+    float milliamps = (volts_half / (CURRENT_MEAS_AMP_GAIN * CURRENT_MEAS_SHUNT_RESISTANCE_OHMS)) * 1000.0f;
     return milliamps;
 }
 bool current_measurement_init(void)
@@ -119,6 +153,66 @@ static void current_meas_run_capture(void)
     s_capture_state = ok ? CURRENT_MEAS_CAPTURE_READY : CURRENT_MEAS_CAPTURE_FAILED;
 }
 
+/* Stream start/stop/error handling, in the task that owns ADC1.
+ * Returns true while the stream owns ADC1 (no hal_adc_read() this period). */
+static bool current_meas_stream_service(current_meas_snapshot_t *m, bool *first_sample)
+{
+    const hal_adc_config_t stream_config = {.hw_average = HAL_ADC_AVERAGE_NONE};
+    const hal_adc_config_t normal_config = {.hw_average = HAL_ADC_AVERAGE_4};
+
+    switch (s_stream_state)
+    {
+        case CURRENT_MEAS_STREAM_START_REQUESTED:
+            if (s_adc_init_ok && (hal_adc_init(BSP_ADC_INPUT_A0.adc, &stream_config) == HAL_ADC_OK) &&
+                (hal_adc_stream_start(&BSP_ADC_INPUT_A0, s_capture_samples, CURRENT_MEAS_STREAM_RING_SAMPLES,
+                                      CURRENT_MEAS_STREAM_RATE_HZ) == HAL_ADC_OK))
+            {
+                /* Reader state first, then RUNNING: the reader only looks at it once RUNNING */
+                s_stream_read_index  = 0U;
+                s_stream_seq         = 0U;
+                s_stream_gap_pending = false;
+                s_stream_last_read   = xTaskGetTickCount();
+                s_stream_state       = CURRENT_MEAS_STREAM_RUNNING;
+                return true; /* first samples are ready next period */
+            }
+            (void)hal_adc_stream_stop();
+            s_adc_init_ok  = (hal_adc_init(BSP_ADC_INPUT_A0.adc, &normal_config) == HAL_ADC_OK);
+            s_stream_state = CURRENT_MEAS_STREAM_FAILED;
+            return false;
+
+        case CURRENT_MEAS_STREAM_RUNNING:
+            if (hal_adc_stream_has_error())
+            {
+                (void)hal_adc_stream_stop();
+                s_adc_init_ok  = (hal_adc_init(BSP_ADC_INPUT_A0.adc, &normal_config) == HAL_ADC_OK);
+                s_stream_state = CURRENT_MEAS_STREAM_FAILED;
+                return false;
+            }
+            {
+                /* Keep the snapshot alive from the newest block, averaged like the stream */
+                const uint32_t oldest = (hal_adc_stream_write_index() + CURRENT_MEAS_STREAM_RING_SAMPLES -
+                                         CURRENT_MEAS_STREAM_AVERAGE) %
+                                        CURRENT_MEAS_STREAM_RING_SAMPLES;
+                current_meas_update(m, current_meas_stream_block_mean(oldest), *first_sample);
+                *first_sample = false;
+                m->adc_ok     = true;
+            }
+            return true;
+
+        case CURRENT_MEAS_STREAM_STOP_REQUESTED:
+            (void)hal_adc_stream_stop();
+            /* Back to normal averaging for the 1 kHz readings (hal_adc_init also recalibrates) */
+            s_adc_init_ok  = (hal_adc_init(BSP_ADC_INPUT_A0.adc, &normal_config) == HAL_ADC_OK);
+            s_stream_state = CURRENT_MEAS_STREAM_OFF;
+            return false;
+
+        case CURRENT_MEAS_STREAM_OFF:
+        case CURRENT_MEAS_STREAM_FAILED:
+        default:
+            return false;
+    }
+}
+
 void current_measurement_task(void *arg)
 {
     (void)arg;
@@ -143,7 +237,11 @@ void current_measurement_task(void *arg)
         }
 
         uint16_t raw = 0U;
-        if (s_adc_init_ok && (hal_adc_read(&BSP_ADC_INPUT_A0, &raw) == HAL_ADC_OK))
+        if (current_meas_stream_service(&m, &first_sample))
+        {
+            /* streaming: ADC1 belongs to the DMA, snapshot already updated */
+        }
+        else if (s_adc_init_ok && (hal_adc_read(&BSP_ADC_INPUT_A0, &raw) == HAL_ADC_OK))
         {
             current_meas_update(&m, raw, first_sample);
             first_sample = false;
@@ -180,12 +278,15 @@ void current_measurement_reset_minmax(void)
 
 bool current_measurement_capture_request(void)
 {
-    if (s_capture_state != CURRENT_MEAS_CAPTURE_IDLE)
+    bool ok = false;
+    taskENTER_CRITICAL();
+    if ((s_capture_state == CURRENT_MEAS_CAPTURE_IDLE) && (s_stream_state == CURRENT_MEAS_STREAM_OFF))
     {
-        return false;
+        s_capture_state = CURRENT_MEAS_CAPTURE_REQUESTED;
+        ok              = true;
     }
-    s_capture_state = CURRENT_MEAS_CAPTURE_REQUESTED;
-    return true;
+    taskEXIT_CRITICAL();
+    return ok;
 }
 
 current_meas_capture_state_t current_measurement_capture_state(void)
@@ -201,4 +302,89 @@ const current_meas_capture_t *current_measurement_capture_result(void)
 void current_measurement_capture_release(void)
 {
     s_capture_state = CURRENT_MEAS_CAPTURE_IDLE;
+}
+
+bool current_measurement_stream_start(void)
+{
+    bool ok = false;
+    taskENTER_CRITICAL();
+    if ((s_stream_state == CURRENT_MEAS_STREAM_OFF) && (s_capture_state == CURRENT_MEAS_CAPTURE_IDLE))
+    {
+        s_stream_state = CURRENT_MEAS_STREAM_START_REQUESTED;
+        ok             = true;
+    }
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
+void current_measurement_stream_stop(void)
+{
+    taskENTER_CRITICAL();
+    switch (s_stream_state)
+    {
+        case CURRENT_MEAS_STREAM_START_REQUESTED: /* nothing started yet */
+        case CURRENT_MEAS_STREAM_FAILED:
+            s_stream_state = CURRENT_MEAS_STREAM_OFF;
+            break;
+        case CURRENT_MEAS_STREAM_RUNNING:
+            s_stream_state = CURRENT_MEAS_STREAM_STOP_REQUESTED;
+            break;
+        default:
+            break;
+    }
+    taskEXIT_CRITICAL();
+}
+
+current_meas_stream_state_t current_measurement_stream_state(void)
+{
+    return s_stream_state;
+}
+
+uint32_t current_measurement_stream_read(uint16_t *dst, uint32_t max, uint32_t *first_seq, bool *gap)
+{
+    if ((dst == NULL) || (first_seq == NULL) || (gap == NULL) || (max == 0U))
+    {
+        return 0U;
+    }
+    *gap = false;
+    if (s_stream_state != CURRENT_MEAS_STREAM_RUNNING)
+    {
+        return 0U;
+    }
+
+    const uint32_t   ring  = CURRENT_MEAS_STREAM_RING_SAMPLES;
+    const TickType_t now   = xTaskGetTickCount();
+    const TickType_t since = now - s_stream_last_read;
+    const uint32_t   write = hal_adc_stream_write_index();
+    uint32_t         unread = (write + ring - s_stream_read_index) % ring;
+    s_stream_last_read      = now;
+
+    if (since > pdMS_TO_TICKS(CURRENT_MEAS_STREAM_MAX_GAP_MS))
+    {
+        /* The ring may have wrapped since the last call: drop it all and restart at the newest sample */
+        const uint32_t elapsed = (uint32_t)(((uint64_t)since * portTICK_PERIOD_MS * CURRENT_MEAS_STREAM_RATE_HZ) / 1000U);
+        s_stream_seq += (elapsed > unread) ? elapsed : unread;
+        s_stream_read_index  = write;
+        s_stream_gap_pending = true;
+        return 0U;
+    }
+
+    /* Whole blocks only: a partial block stays in the ring until the next call */
+    const uint32_t blocks = unread / CURRENT_MEAS_STREAM_AVERAGE;
+    const uint32_t n      = (blocks < max) ? blocks : max;
+    if (n == 0U)
+    {
+        return 0U;
+    }
+    for (uint32_t i = 0U; i < n; i++)
+    {
+        dst[i]              = current_meas_stream_block_mean(s_stream_read_index);
+        s_stream_read_index = (s_stream_read_index + CURRENT_MEAS_STREAM_AVERAGE) % ring;
+    }
+    /* s_stream_seq counts raw samples; output samples are numbered in blocks */
+    *first_seq           = s_stream_seq / CURRENT_MEAS_STREAM_AVERAGE;
+    *gap                 = s_stream_gap_pending;
+    s_stream_gap_pending = false;
+    s_stream_seq += n * CURRENT_MEAS_STREAM_AVERAGE;
+    return n;
 }

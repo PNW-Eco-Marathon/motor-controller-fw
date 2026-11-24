@@ -7,8 +7,8 @@
  *     create_task(current_measurement_task, "current_meas",
  *                 CURRENT_MEAS_STACK_WORDS, CURRENT_MEAS_PRIORITY);
  *
- * Values are volts at the pin for now; conversion to amps is added once the current-sense
- * part number is fixed (CURRENT_MEAS_* scaling).
+ * Pin range is 0..3.3 V (ADC reference). Current = (V - 1.65 V) / (gain 50 * R_shunt),
+ * see CURRENT_MEAS_* in current_measurement.c.
  *
  * The task is the only owner of ADC1 software conversions. Other tasks read a copy via
  * current_measurement_get_snapshot().
@@ -16,6 +16,10 @@
  * Capture: on request the task records CURRENT_MEAS_CAPTURE_SAMPLES raw samples at
  * CURRENT_MEAS_CAPTURE_RATE_HZ into RAM2, using the hardware timer and DMA. The snapshot is not
  * updated during a capture (about 3 s), then 1 kHz sampling resumes.
+ *
+ * Stream: on request the task samples continuously at CURRENT_MEAS_STREAM_RATE_HZ into a ring
+ * (DMA, no averaging) until stopped. One reader task pulls the samples with
+ * current_measurement_stream_read(). The snapshot keeps updating from the newest stream sample.
  */
 #ifndef CURRENT_MEASUREMENT_H
 #define CURRENT_MEASUREMENT_H
@@ -29,6 +33,28 @@
 
 #define CURRENT_MEAS_CAPTURE_RATE_HZ 80000U  /* 10 samples per 8 kHz PWM cycle */
 #define CURRENT_MEAS_CAPTURE_SAMPLES 240000U /* 3 s at 80 kHz, 480 KB in RAM2 */
+
+/* Stream: continuous 80 kHz sampling into a ring (reuses the start of the capture buffer).
+ * 16384 samples = 205 ms of slack for the USB reader before samples are lost. */
+#define CURRENT_MEAS_STREAM_RATE_HZ      80000U
+#define CURRENT_MEAS_STREAM_RING_SAMPLES 16384U
+#define CURRENT_MEAS_STREAM_MAX_GAP_MS   100U /* reader slower than this: report a gap and resync */
+
+/* Each streamed sample is the rounded mean of this many raw 80 kHz samples (block average).
+ * The ADC noise is white, so 20 cuts it ~4.5x (3.7 -> ~0.8 counts rms) and leaves 4 kHz.
+ * 20 samples = exactly 2 PWM periods at 8 kHz: the PWM ripple averages out instead of
+ * beating with the block length (checked in main.c). Set to 1 to stream every raw sample. */
+#define CURRENT_MEAS_STREAM_AVERAGE   20U
+#define CURRENT_MEAS_STREAM_OUTPUT_HZ (CURRENT_MEAS_STREAM_RATE_HZ / CURRENT_MEAS_STREAM_AVERAGE)
+
+typedef enum
+{
+    CURRENT_MEAS_STREAM_OFF = 0,
+    CURRENT_MEAS_STREAM_START_REQUESTED,
+    CURRENT_MEAS_STREAM_RUNNING,
+    CURRENT_MEAS_STREAM_STOP_REQUESTED,
+    CURRENT_MEAS_STREAM_FAILED
+} current_meas_stream_state_t;
 
 typedef enum
 {
@@ -84,5 +110,26 @@ const current_meas_capture_t *current_measurement_capture_result(void);
 
 /** @brief Finished with the result or failure: back to CURRENT_MEAS_CAPTURE_IDLE. */
 void current_measurement_capture_release(void);
+
+/** @brief Ask for continuous streaming. false if a capture is busy or a stream is not OFF. */
+bool current_measurement_stream_start(void);
+
+/** @brief Stop streaming (or acknowledge CURRENT_MEAS_STREAM_FAILED). Safe to call any time. */
+void current_measurement_stream_stop(void);
+
+current_meas_stream_state_t current_measurement_stream_state(void);
+
+/**
+ * @brief Take the next unread stream samples (single reader task only).
+ *        Each output is the mean of CURRENT_MEAS_STREAM_AVERAGE raw samples, at
+ *        CURRENT_MEAS_STREAM_OUTPUT_HZ.
+ * @param dst       receives up to max averaged samples (0..4095)
+ * @param first_seq output sample number of dst[0], counted from the stream start
+ *                  (time = first_seq / CURRENT_MEAS_STREAM_OUTPUT_HZ)
+ * @param gap       true if samples were lost before dst[0] (reader too slow); first_seq is
+ *                  then an estimate from the elapsed time
+ * @return number of samples copied, 0 if none are new or the stream is not running
+ */
+uint32_t current_measurement_stream_read(uint16_t *dst, uint32_t max, uint32_t *first_seq, bool *gap);
 
 #endif  // CURRENT_MEASUREMENT_H

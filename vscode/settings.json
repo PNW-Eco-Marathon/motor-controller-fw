@@ -37,6 +37,11 @@
                 "name": " 💾 Capture",
                 "color": "white",
                 "command": "python ${workspaceFolder}/scripts/sem_tool.py capture"
+            },
+            {
+                "name": " 🌊 Sine Test",
+                "color": "white",
+                "command": "python ${workspaceFolder}/scripts/sem_tool.py flash --target sine_test"
             }
         ]
     }
