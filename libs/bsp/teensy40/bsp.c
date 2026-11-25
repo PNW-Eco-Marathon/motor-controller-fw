@@ -21,6 +21,20 @@ const hal_adc_input_t BSP_ADC_INPUT_A0 = {
     .name    = "A0",
 };
 
+const hal_adc_input_t BSP_ADC_INPUT_A2 = {
+    .adc     = HAL_ADC_1,
+    .channel = 12U, /* GPIO_AD_B1_07 = ADC1_IN12 */
+    .pad_ctl = &IOMUXC_SW_PAD_CTL_PAD_GPIO_AD_B1_07,
+    .name    = "A2",
+};
+
+const hal_adc_input_t BSP_ADC_INPUT_A3 = {
+    .adc     = HAL_ADC_1,
+    .channel = 11U, /* GPIO_AD_B1_06 = ADC1_IN11 */
+    .pad_ctl = &IOMUXC_SW_PAD_CTL_PAD_GPIO_AD_B1_06,
+    .name    = "A3",
+};
+
 const hal_adc_input_t BSP_ADC_INPUT_THROTTLE = {
     .adc     = HAL_ADC_2,
     .channel = 8U, /* GPIO_AD_B1_03 = ADC2_IN8 (also ADC1_IN8) */

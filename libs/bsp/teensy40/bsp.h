@@ -23,9 +23,14 @@
 /* Analog inputs */
 #define BSP_PIN_ANALOG_A0 14U /**< A0, pad GPIO_AD_B1_02, ADC1_IN7 / ADC2_IN7 */
 #define BSP_PIN_THROTTLE  15U /**< A1, pad GPIO_AD_B1_03, ADC1_IN8 / ADC2_IN8 */
+#define BSP_PIN_ANALOG_A2 16U /**< A2, pad GPIO_AD_B1_07, ADC1_IN12 / ADC2_IN12 */
+#define BSP_PIN_ANALOG_A3 17U /**< A3, pad GPIO_AD_B1_06, ADC1_IN11 / ADC2_IN11 */
 
 /** A0 analog input: sensor/current-sense amp output, 0..3.3 V. Sampled on ADC1. */
 extern const hal_adc_input_t BSP_ADC_INPUT_A0;
+/** A2 / A3: additional current-sense amp outputs, 0..3.3 V. Sampled on ADC1. */
+extern const hal_adc_input_t BSP_ADC_INPUT_A2;
+extern const hal_adc_input_t BSP_ADC_INPUT_A3;
 /** Throttle (A1). Sampled on ADC2 so it never competes with the ADC1 owner. */
 extern const hal_adc_input_t BSP_ADC_INPUT_THROTTLE;
 

@@ -18,20 +18,23 @@
 #define STREAM_START_COMMAND_CHAR 's'   /* start continuous binary ADC stream */
 #define STREAM_STOP_COMMAND_CHAR  'x'   /* stop it, back to text status */
 #define CAPTURE_USB_CHUNK         4096U /* bytes per USB write */
+#define ADC_CLIP_MARGIN_COUNTS    10U   /* raw this close to 0 or full scale: reading not trustworthy */
 #define PRINT_POLL_MS             10U   /* command polling while idle */
 
 /*
- * Stream packet, all little-endian, sent back to back after one "SEMSTREAM,<rate_hz>\r\n" line:
+ * Stream packet, all little-endian, sent back to back after one
+ * "SEMSTREAM,<rate_hz>,<channels>\r\n" line (channels: A0, A2, A3):
  *   u16 magic   0xA55A (bytes 5A A5)
- *   u16 count   samples in this packet (1..STREAM_PACKET_MAX_SAMPLES)
- *   u32 seq     sample number of the first sample since the stream started (time = seq / rate_hz)
+ *   u16 count   values in this packet = frames x channels (..STREAM_PACKET_MAX_SAMPLES)
+ *   u32 seq     frame number of the first frame since the stream started (time = seq / rate_hz)
  *   u16 flags   bit0: samples were lost before this packet (seq jumps)
  *   u16 sum     16-bit sum of the samples, to confirm sync
- *   u16 samples[count]  12-bit ADC values (0..4095), each the mean of CURRENT_MEAS_STREAM_AVERAGE
- *                       raw 80 kHz samples, so rate_hz = CURRENT_MEAS_STREAM_OUTPUT_HZ
+ *   u16 samples[count]  frames of interleaved 12-bit values (0..4095), each the mean of CURRENT_MEAS_STREAM_AVERAGE
+ *                       raw samples, so rate_hz = CURRENT_MEAS_STREAM_OUTPUT_HZ
  */
 #define STREAM_PACKET_MAGIC       0xA55AU
 #define STREAM_PACKET_MAX_SAMPLES 256U
+#define STREAM_PACKET_MAX_FRAMES  (STREAM_PACKET_MAX_SAMPLES / CURRENT_MEAS_STREAM_CHANNELS)
 #define STREAM_FLAG_GAP           0x0001U
 
 typedef struct /* naturally aligned: no padding, checked below */
@@ -143,7 +146,8 @@ static bool stream_service(void)
     }
     if (!header_sent)
     {
-        bsp_debug_printf("SEMSTREAM,%lu\r\n", (unsigned long)CURRENT_MEAS_STREAM_OUTPUT_HZ);
+        bsp_debug_printf("SEMSTREAM,%lu,%lu\r\n", (unsigned long)CURRENT_MEAS_STREAM_OUTPUT_HZ,
+                         (unsigned long)CURRENT_MEAS_STREAM_CHANNELS);
         header_sent = true;
         usb_dropped = false;
     }
@@ -152,11 +156,12 @@ static bool stream_service(void)
     {
         uint32_t seq = 0U;
         bool     gap = false;
-        const uint32_t n = current_measurement_stream_read(packet.samples, STREAM_PACKET_MAX_SAMPLES, &seq, &gap);
-        if (n == 0U)
+        const uint32_t frames = current_measurement_stream_read(packet.samples, STREAM_PACKET_MAX_FRAMES, &seq, &gap);
+        if (frames == 0U)
         {
             break;
         }
+        const uint32_t n = frames * CURRENT_MEAS_STREAM_CHANNELS;
         uint16_t sum = 0U;
         for (uint32_t i = 0U; i < n; i++)
         {
@@ -194,6 +199,23 @@ static bool capture_service(void)
     }
 }
 
+static void print_current(const char *name, float gain, uint16_t raw, float volts, float volts_filt, float milliamps,
+                          bool ok)
+{
+    const char *status = "";
+    if (!ok)
+    {
+        status = "ADC ERROR";
+    }
+    else if ((raw <= ADC_CLIP_MARGIN_COUNTS) || (raw >= (HAL_ADC_MAX_RAW - ADC_CLIP_MARGIN_COUNTS)))
+    {
+        status = "CLIPPED";
+    }
+    bsp_debug_printf("[%10lu ms] ADC : %s (x%3.0f) Raw: %4u  Volts: %.3f V (filt %.3f V) %s Current : %.3f mA\r\n",
+                     (unsigned long)bsp_millis(), name, (double)gain, (unsigned)raw, (double)volts,
+                     (double)volts_filt, status, (double)milliamps);
+}
+
 static void print_task(void *arg)
 {
     (void)arg;
@@ -205,7 +227,7 @@ static void print_task(void *arg)
 
         if (stream_service())
         {
-            vTaskDelay(pdMS_TO_TICKS(1U)); /* ~4 averaged samples per packet at 4 kHz */
+            vTaskDelay(pdMS_TO_TICKS(1U)); /* ~4 averaged frames per packet at 4 kHz */
             last_print = xTaskGetTickCount();
             continue;
         }
@@ -226,13 +248,12 @@ static void print_task(void *arg)
         motor_snapshot_t        mc;
         current_measurement_get_snapshot(&cm);
         motor_control_get_snapshot(&mc);
-        bsp_debug_printf("[%10lu ms] ADC : A0 Raw: %4u  Volts: %.3f V (filt %.3f V) %s Current : %.3f mA\r\n",
-                         (unsigned long)bsp_millis(),
-                         (unsigned)cm.raw,
-                         (double)cm.volts,
-                         (double)cm.volts_filt,
-                         cm.adc_ok ? "" : "ADC ERROR",
-                         (double)cm.milliamps);
+        print_current("A0", cm.gain, cm.raw, cm.volts, cm.volts_filt, cm.milliamps, cm.adc_ok);
+        for (uint32_t i = 0U; i < CURRENT_MEAS_EXTRA_COUNT; i++)
+        {
+            const current_meas_extra_t *e = &cm.extra[i];
+            print_current(e->name, e->gain, e->raw, e->volts, e->volts_filt, e->milliamps, e->valid);
+        }
         bsp_debug_printf("               MOTOR : thr=%3u (adc %4u) hall=%u state=%u edges=%lu %s\r\n",
                          (unsigned)mc.throttle,
                          (unsigned)mc.throttle_adc10,

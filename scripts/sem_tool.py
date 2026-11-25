@@ -42,8 +42,10 @@ CAPTURE_TIMEOUT_S = 20
 CAPTURE_ADC_VREF_V = 3.3
 CAPTURE_ADC_MAX_RAW = 4095
 CAPTURE_SENSOR_MIDPOINT_V = CAPTURE_ADC_VREF_V / 2  # 1.65 V, zero current
-CAPTURE_SHUNT_OHMS = 0.0005  # 0.5 mOhm, same as CURRENT_MEAS_SHUNT_RESISTANCE_OHMS
+CAPTURE_SHUNT_OHMS = 0.001  # 1 mOhm, same as CURRENT_MEAS_SHUNT_RESISTANCE_OHMS
 CAPTURE_AMP_GAIN = 50.0
+STREAM_AMP_GAINS = (CAPTURE_AMP_GAIN, 20.0, 100.0)  # A0, A2, A3: same as CURRENT_MEAS_AMP_GAIN*
+STREAM_NAMES = ("A0", "A2", "A3")
 
 # Emoji output must never crash the tool (e.g. output piped through cmake on a cp1252 console)
 for _stream in (sys.stdout, sys.stderr):
@@ -386,7 +388,12 @@ def stream(port, seconds):
             start = received.find(b"SEMSTREAM,")
             end = received.find(b"\r\n", start) if start >= 0 else -1
             if end >= 0:
-                rate_hz = int(received[start + 10:end])
+                fields = received[start + 10:end].split(b",")
+                if len(fields) != 2 or int(fields[1]) != len(STREAM_NAMES):
+                    log("unexpected stream format: flash the latest firmware and try again")
+                    link.write(b"x")
+                    sys.exit(1)
+                rate_hz = int(fields[0])
                 received = received[end + 2:]
         if rate_hz is None:
             log("no stream header received: flash the latest firmware and try again")
@@ -397,7 +404,8 @@ def stream(port, seconds):
         expected_seq = None
         t0 = t_report = time.monotonic()
         n_report = 0
-        last = 2048
+        channels = len(STREAM_NAMES)
+        last = (2048,) * channels
         try:
             while not seconds or (time.monotonic() - t0) < seconds:
                 received += link.read(65536)
@@ -406,16 +414,20 @@ def stream(port, seconds):
                 for seq, gap, samples in packets:
                     if gap or (expected_seq is not None and seq != expected_seq):
                         gaps += 1
-                    expected_seq = seq + len(samples)
-                    total += len(samples)
-                    n_report += len(samples)
-                    last = samples[-1]
+                    frames = len(samples) // channels
+                    expected_seq = seq + frames
+                    total += frames
+                    n_report += frames
+                    last = samples[-channels:]
                 now = time.monotonic()
                 if now - t_report >= 1.0:
-                    volts = last * CAPTURE_ADC_VREF_V / CAPTURE_ADC_MAX_RAW
-                    amps = (volts - CAPTURE_SENSOR_MIDPOINT_V) / (CAPTURE_AMP_GAIN * CAPTURE_SHUNT_OHMS)
-                    log(f"{n_report / (now - t_report):8.0f} samples/s  gaps={gaps}  sync_errors={sync_errors}  "
-                        f"last raw={last:4d} ({volts:.3f} V, {amps * 1000:.1f} mA)")
+                    readings = []
+                    for name, gain, raw in zip(STREAM_NAMES, STREAM_AMP_GAINS, last):
+                        volts = raw * CAPTURE_ADC_VREF_V / CAPTURE_ADC_MAX_RAW
+                        amps = (volts - CAPTURE_SENSOR_MIDPOINT_V) / (gain * CAPTURE_SHUNT_OHMS)
+                        readings.append(f"{name} raw={raw:4d} ({volts:.3f} V, {amps * 1000:.1f} mA)")
+                    log(f"{n_report / (now - t_report):8.0f} frames/s  gaps={gaps}  sync_errors={sync_errors}  "
+                        + "  ".join(readings))
                     t_report, n_report = now, 0
         except KeyboardInterrupt:
             pass
@@ -423,7 +435,7 @@ def stream(port, seconds):
             link.write(b"x")
 
     elapsed = time.monotonic() - t0
-    log(f"received {total} samples in {elapsed:.1f} s ({total / max(elapsed, 1e-9):.0f}/s), "
+    log(f"received {total} frames in {elapsed:.1f} s ({total / max(elapsed, 1e-9):.0f}/s), "
         f"gaps={gaps}, sync_errors={sync_errors}")
 
 

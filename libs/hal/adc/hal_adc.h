@@ -6,7 +6,8 @@
  *
  * Current scope: software-triggered, polled single conversions (measurement task), plus
  * one-shot timer-paced captures to RAM (PIT -> XBAR -> ADC_ETC -> ADC1 -> DMA), and the same
- * path running continuously into a ring buffer (stream).
+ * trigger running three chained conversions continuously into a ring buffer (stream,
+ * DMA reads the ADC_ETC result registers).
  * Planned: PWM-triggered paired sampling through XBAR + ADC_ETC for phase currents.
  *
  * Thread safety: an ADC instance has ONE conversion register (HC0). Each ADC instance must
@@ -23,7 +24,9 @@
 #define HAL_ADC_MAX_RAW         4095U
 #define HAL_ADC_VREF_V          3.3f /**< Teensy 4.0: ADC reference = 3.3 V supply */
 #define HAL_ADC_CAPTURE_MAX_SAMPLES 512000U /**< limit of one hal_adc_capture_start() */
-#define HAL_ADC_STREAM_MAX_SAMPLES  32767U  /**< ring limit of hal_adc_stream_start() (one DMA TCD) */
+#define HAL_ADC_STREAM_MAX_FRAMES   32767U  /**< ring limit of hal_adc_stream_start() (one DMA TCD) */
+#define HAL_ADC_STREAM_CHANNELS     3U      /**< inputs converted per trigger */
+#define HAL_ADC_STREAM_FRAME_SLOTS  4U      /**< uint16 per frame in the ring: 3 results + 1 unused */
 
 typedef enum
 {
@@ -101,23 +104,30 @@ bool hal_adc_capture_is_done(void);
 hal_adc_status_t hal_adc_capture_stop(void);
 
 /**
- * @brief Start a continuous stream: like a capture, but DMA wraps around a ring buffer forever.
+ * @brief Start a continuous stream: every timer period converts HAL_ADC_STREAM_CHANNELS inputs
+ *        back to back, and DMA stores them as one frame in a ring buffer, forever.
  *
- * Same hardware and rules as hal_adc_capture_start() (ADC1 only, PIT3 + DMA 31, call
- * hal_adc_init() first, no hal_adc_read() on ADC1 while it runs). A capture and a stream
- * cannot run at the same time. The caller tracks its own read position and must read faster
- * than the ring fills (samples / rate_hz seconds), or older samples are overwritten.
+ * One DMA transfer moves a whole frame, so channels can never swap places. ADC1 only, uses
+ * PIT3 + DMA 31, call hal_adc_init() first (all conversions must fit in one period), no
+ * hal_adc_read() on ADC1 while it runs. A capture and a stream cannot run at the same time.
+ * The caller tracks its own read position and must read faster than the ring fills
+ * (frames / rate_hz seconds), or older frames are overwritten.
  *
- * @param buffer  32-byte aligned, must not share a cache line with other data
- * @param samples ring length, up to HAL_ADC_STREAM_MAX_SAMPLES
+ * @param inputs  HAL_ADC_STREAM_CHANNELS inputs, all on ADC1
+ * @param buffer  frames x HAL_ADC_STREAM_FRAME_SLOTS values, 32-byte aligned, must not share a
+ *                cache line with other data
+ * @param frames  ring length, up to HAL_ADC_STREAM_MAX_FRAMES
  */
-hal_adc_status_t hal_adc_stream_start(const hal_adc_input_t *input, uint16_t *buffer, uint32_t samples,
-                                      uint32_t rate_hz);
+hal_adc_status_t hal_adc_stream_start(const hal_adc_input_t *const inputs[HAL_ADC_STREAM_CHANNELS], uint16_t *buffer,
+                                      uint32_t frames, uint32_t rate_hz);
 
-/** @brief Ring index the DMA writes next (0..samples-1). Samples before it are complete. */
+/** @brief Ring index (in frames) the DMA writes next. Frames before it are complete. */
 uint32_t hal_adc_stream_write_index(void);
 
-/** @brief Copy count samples starting at ring index, wrapping around; handles the cache. */
+/**
+ * @brief Copy count frames starting at frame index, wrapping around; handles the cache.
+ * @param dst receives count x HAL_ADC_STREAM_CHANNELS values, in input order
+ */
 void hal_adc_stream_copy(uint16_t *dst, uint32_t index, uint32_t count);
 
 /** @brief true if the stream DMA stopped on an error. */
