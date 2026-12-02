@@ -84,6 +84,19 @@ float    bsp_cpu_temperature_c(void); /**< i.MX RT1062 die temperature in degree
 void     bsp_enter_bootloader(void) __attribute__((noreturn));
 void     bsp_idle(void);              /**< Background housekeeping, call from the main loop */
 
+/* ---- Non-volatile storage (Teensy flash-emulated EEPROM, 1080 bytes) --------------- */
+#define BSP_NVM_SIZE 1080U
+
+/** @brief Read len bytes at offset; erased bytes read 0xFF. false if out of range. */
+bool bsp_nvm_read(uint32_t offset, void *buf, uint32_t len);
+
+/**
+ * @brief Write len bytes at offset (unchanged bytes are skipped, so rewriting is cheap).
+ * Interrupts are DISABLED during each flash program/erase (up to tens of ms on a sector
+ * erase): only call while the motor is off.
+ */
+bool bsp_nvm_write(uint32_t offset, const void *buf, uint32_t len);
+
 /* ---- Debug console (native USB CDC, appears as a COM port) ------------------------- */
 bool bsp_debug_is_connected(void);                 /**< true when a PC terminal has the port open */
 bool bsp_debug_wait_for_host(uint32_t timeout_ms); /**< wait up to timeout_ms for a terminal */

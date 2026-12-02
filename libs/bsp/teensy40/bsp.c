@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "avr/eeprom.h"     /* E2END */
+#include "avr_functions.h"  /* eeprom_read_block / eeprom_write_block (flash emulation) */
 #include "core_pins.h"
 #include "usb_serial.h"
 
@@ -199,6 +201,29 @@ void bsp_enter_bootloader(void)
 void bsp_idle(void)
 {
     yield();
+}
+
+/* E2END in the core's avr/eeprom.h is 0x437 for Teensy 4.0 -> 1080 bytes */
+_Static_assert(BSP_NVM_SIZE == (E2END + 1), "BSP_NVM_SIZE must match the core's EEPROM size");
+
+bool bsp_nvm_read(uint32_t offset, void *buf, uint32_t len)
+{
+    if ((buf == NULL) || (offset > BSP_NVM_SIZE) || (len > (BSP_NVM_SIZE - offset)))
+    {
+        return false;
+    }
+    eeprom_read_block(buf, (const void *)offset, len);
+    return true;
+}
+
+bool bsp_nvm_write(uint32_t offset, const void *buf, uint32_t len)
+{
+    if ((buf == NULL) || (offset > BSP_NVM_SIZE) || (len > (BSP_NVM_SIZE - offset)))
+    {
+        return false;
+    }
+    eeprom_write_block(buf, (void *)offset, len); /* writes only bytes that differ */
+    return true;
 }
 
 bool bsp_debug_is_connected(void)

@@ -17,6 +17,7 @@
 #define CAPTURE_COMMAND_CHAR      'c'   /* sent by scripts/sem_tool.py capture */
 #define STREAM_START_COMMAND_CHAR 's'   /* start continuous binary ADC stream */
 #define STREAM_STOP_COMMAND_CHAR  'x'   /* stop it, back to text status */
+#define HALL_IDENTIFY_COMMAND_CHAR 'h'  /* re-identify halls (motor moves!) and save to flash */
 #define CAPTURE_USB_CHUNK         4096U /* bytes per USB write */
 #define ADC_CLIP_MARGIN_COUNTS    10U   /* raw this close to 0 or full scale: reading not trustworthy */
 #define PRINT_POLL_MS             10U   /* command polling while idle */
@@ -105,6 +106,12 @@ static void command_poll(void)
                 break;
             case STREAM_STOP_COMMAND_CHAR:
                 current_measurement_stream_stop();
+                break;
+            case HALL_IDENTIFY_COMMAND_CHAR:
+                if (!motor_control_request_hall_identify())
+                {
+                    bsp_debug_write("hall identify rejected: motor not stopped (throttle 0, wheel still)\r\n");
+                }
                 break;
             default:
                 break;
@@ -254,13 +261,21 @@ static void print_task(void *arg)
             const current_meas_extra_t *e = &cm.extra[i];
             print_current(e->name, e->gain, e->raw, e->volts, e->volts_filt, e->milliamps, e->valid);
         }
-        bsp_debug_printf("               MOTOR : thr=%3u (adc %4u) hall=%u state=%u edges=%lu %s\r\n",
+        const char *table = !mc.halls_identified ? "NONE (motor off, 'h' to identify)"
+                            : mc.halls_from_flash ? "flash"
+                                                  : "identified";
+        const char *status = mc.stalled        ? " STALLED - outputs off, release throttle to re-arm"
+                             : mc.wait_release ? " (release throttle to arm)"
+                                               : "";
+        bsp_debug_printf("               MOTOR : thr=%3u (adc %4u) hall=%u state=%u edges=%lu stalls=%lu table=%s%s\r\n",
                          (unsigned)mc.throttle,
                          (unsigned)mc.throttle_adc10,
                          (unsigned)mc.hall,
                          (unsigned)mc.state,
                          (unsigned long)mc.hall_edges,
-                         mc.halls_identified ? "" : "(halls not identified)");
+                         (unsigned long)mc.stall_count,
+                         table,
+                         status);
     }
 }
 
