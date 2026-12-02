@@ -169,252 +169,162 @@ def txt(d, x, y, t, size=6.8, color=INK, anchor="start", font="Body"):
     d.add(String(x, y, t, fontName=font, fontSize=size, fillColor=color, textAnchor=anchor))
 
 
-# ================================================================= DIAGRAM 1: layers
-def diagram_layers():
-    w, h = W, 560
+# ================================================================= ABSTRACT DIAGRAMS
+C_SENSE = C_HAL     # orange: sensing
+C_THINK = C_APP     # blue: deciding
+C_POWER = C_HW      # red: power
+C_MOVE = C_BSP      # green: motion / ready
+TS, LS = 9.2, 7.4   # title / line font sizes for the abstract figures
+
+
+def fig_overview():
+    w, h = W, 330
     d = Drawing(w, h)
-    # PC tools
-    box(d, 0, 520, w, 36, "PC (USB serial)", ["sem_tool.py: status, capture 'c', stream 's'/'x', re-identify 'h'   |   live_current_plot.m: live A0/A2/A3 plot (MATLAB)"],
-        fill=colors.HexColor("#F8FAFC"))
-    # MCU frame
-    d.add(Rect(0, 112, w, 396, rx=6, ry=6, fillColor=None, strokeColor=ACCENT, strokeWidth=1.3))
-    txt(d, 8, 496, "Teensy 4.0: NXP i.MX RT1062, Cortex-M7 600 MHz", size=8.4, color=ACCENT, font="Body-B")
-    # layer bands
-    bx, bw = 8, w - 16
-    band(d, bx, 404, bw, 86, "APPLICATION TASKS  (src/)", C_APP)
-    cw = (bw - 14 - 3 * 8) / 4
-    xs = [bx + 7 + i * (cw + 8) for i in range(4)]
-    box(d, xs[0], 410, cw, 64, "motor_control", ["priority 4, every 1 ms", "six-step commutation", "hall table (flash), stall", "hall ISR commutates"], fill=colors.white)
-    box(d, xs[1], 410, cw, 64, "current_measurement", ["priority 3, every 1 ms", "A0 / A2 / A3 -> mA", "capture 80 kHz, 3 s", "stream 40 kHz -> 4 kHz"], fill=colors.white)
-    box(d, xs[2], 410, cw, 64, "print / command (main.c)", ["priority 2", "commands c s x h", "status text 1 Hz", "stream packets to USB"], fill=colors.white)
-    box(d, xs[3], 410, cw, 64, "led (main.c)", ["priority 1", "toggle every 500 ms", "(alive indicator)"], fill=colors.white)
-
-    band(d, bx, 344, bw, 54, "MIDDLEWARE  (libs/middleware)", C_MW)
-    hw2 = (bw - 14 - 8) / 2
-    box(d, bx + 7, 349, hw2, 34, "FreeRTOS kernel V11.2.0", ["tick 1 kHz, heap 64 KB in DTCM, preemptive"], fill=colors.white)
-    box(d, bx + 7 + hw2 + 8, 349, hw2, 34, "rtos.c (glue)", ["shared SysTick with Teensy millis(), panic LED, USB print mutex"], fill=colors.white)
-
-    band(d, bx, 280, bw, 58, "BOARD SUPPORT  (libs/bsp/teensy40/bsp.c)", C_BSP)
-    items = [("gate PWM", ["6 pins, 8 kHz", "break-before-make"]), ("hall pins + ISR", ["pins 6, 7, 8", "CHANGE interrupt"]),
-             ("NVM", ["bsp_nvm_read / write", "1080 B in flash"]), ("debug USB", ["printf + mutex", "read char"]),
-             ("ADC input map", ["A0, A2, A3", "throttle = A1"])]
-    iw = (bw - 14 - 4 * 6) / 5
-    for i, (t, l) in enumerate(items):
-        box(d, bx + 7 + i * (iw + 6), 284, iw, 38, t, l, fill=colors.white, lsize=6.3)
-
-    band(d, bx, 218, bw, 56, "HARDWARE ABSTRACTION  (libs/hal/adc/hal_adc.c)", C_HAL)
-    items = [("single conversion", ["polled, 4x HW averaging"]), ("capture (one-shot)", ["PIT3 > XBAR > ETC > DMA31"]),
-             ("stream (ring)", ["3 chained conversions"]), ("raw -> volts", ["V = raw x 3.3 / 4095"])]
-    iw = (bw - 14 - 3 * 6) / 4
-    for i, (t, l) in enumerate(items):
-        box(d, bx + 7 + i * (iw + 6), 223, iw, 34, t, l, fill=colors.white, lsize=6.3)
-
-    band(d, bx, 166, bw, 46, "PJRC TEENSY CORE 1.62  (fetched by CMake)", C_CORE)
-    txt(d, bx + 7, 184, "startup + clocks, analogWrite / analogWriteFrequency (FlexPWM), attachInterrupt (GPIO),", size=6.8, color=MUTED)
-    txt(d, bx + 7, 174, "usb_serial (CDC), eeprom.c (EEPROM emulation in flash), linker script imxrt1062.ld", size=6.8, color=MUTED)
-
-    band(d, bx, 118, bw, 42, "ON-CHIP PERIPHERALS", C_HW)
-    per = ["FlexPWM2/4", "GPIO", "ADC1", "ADC2", "PIT3", "XBAR, ETC", "eDMA 31", "flash", "USB"]
-    pw = (bw - 14 - 8 * 4) / 9
-    for i, t in enumerate(per):
-        box(d, bx + 7 + i * (pw + 4), 122, pw, 20, t, [], fill=colors.white, tsize=6.4)
-
-    # external hardware (order chosen so the arrows do not cross)
-    ew = (w - 3 * 8) / 4
-    ext = [("Gate driver + 6 MOSFETs", ["AH 23  BH 22  CH 4 (PWM)", "AL 5  BL 9  CL 10 (on/off)", "-> 3-phase BLDC motor"]),
-           ("Hall sensors (120 deg)", ["pins 6, 7, 8", "code 1..6 valid", "000 / 111 = fault"]),
-           ("Current-sense amps", ["A0 pin 14  G = 50", "A2 pin 16  G = 20", "A3 pin 17  G = 100"]),
-           ("Throttle", ["pin 15 = A1 -> ADC2", "150..710 (10-bit)", "= 0.48..2.29 V"])]
-    for i, (t, ls) in enumerate(ext):
-        box(d, i * (ew + 8), 14, ew, 62, t, ls, fill=colors.HexColor("#FAFAFA"))
-
-    def pxc(i):
-        return bx + 7 + i * (pw + 4) + pw / 2
-
-    def exc(i):
-        return i * (ew + 8) + ew / 2
-    arrow(d, pxc(0), 122, exc(0), 76)
-    txt(d, exc(0) + 4, 84, "PWM, on/off", size=6.5)
-    arrow(d, exc(1), 76, pxc(1), 122)
-    txt(d, exc(1) + 4, 84, "hall edges", size=6.5)
-    arrow(d, exc(2), 76, pxc(2), 122)
-    txt(d, exc(2) + 4, 84, "0..3.3 V, 1.65 V = 0 A", size=6.5)
-    arrow(d, exc(3), 76, pxc(3), 122)
-    txt(d, exc(3) + 4, 84, "0..3.3 V", size=6.5)
-    # USB to PC, routed along the right edge inside the frame
-    ux = w - 3.5
-    usb_r = bx + 7 + 8 * (pw + 4) + pw
-    d.add(Line(usb_r, 132, ux, 132, strokeColor=MUTED, strokeWidth=0.9))
-    arrow(d, ux, 132, ux, 520)
-    txt(d, ux - 4, 512, "USB CDC", size=6.6, anchor="end")
-    return d
-
-
-# ================================================================= DIAGRAM 2: runtime
-def diagram_runtime():
-    w, h = W, 400
-    d = Drawing(w, h)
-    # columns
-    col = [0, 172, 344]
-    cw = 160
-    # interrupt / hardware level
-    box(d, col[0], 300, cw, 92, "Hall CHANGE interrupt", ["GPIO6789 IRQ, NVIC priority 128", "(masked by FreeRTOS critical", "sections: BASEPRI 0x20)", "s_hall_edges++", "if s_running: commutate()"],
-        fill=C_HW)
-    box(d, col[1], 300, cw, 92, "motor task (prio 4, 1 kHz)", ["read throttle (ADC2)", "standstill / 'h' request", "release latch + stall check", "critical: s_duty, commutate()", "publish motor snapshot"], fill=C_APP)
-    box(d, col[2], 300, cw, 92, "PIT3 + ADC_ETC + DMA31", ["hardware only, no CPU", "capture: 80 kHz -> RAM2", "stream: 40 kHz x 3 ch -> ring", "(started/stopped by the", "current task)"], fill=C_HW)
-
-    # shared data row
-    box(d, col[0], 168, cw, 96, "shared with ISR", ["s_duty (0..255)", "s_running", "s_hall_to_motor[8]", "s_hall_edges", "s_last_hall / s_last_state"], fill=colors.HexColor("#FFF7E0"))
-    box(d, col[1], 168, cw, 96, "motor snapshot", ["throttle, hall, state, edges", "halls_identified / from_flash", "wait_release, stalled,", "stall_count, adc_ok", "copied under critical section"], fill=colors.HexColor("#FFF7E0"))
-    box(d, col[2], 168, cw, 96, "current snapshot + ring", ["raw, volts, filtered volts, mA", "min / max, counts (A0)", "A2, A3 extra channels", "capture buffer (480 KB RAM2)", "stream ring 16384 frames"], fill=colors.HexColor("#FFF7E0"))
-
-    box(d, col[1], 40, cw, 92, "print / command task (prio 2)", ["polls USB every 10 ms", "c capture  s/x stream  h hall-id", "1 Hz status lines", "sends SEMCAP / SEMSTREAM", "binary data"], fill=C_APP)
-    box(d, col[2], 40, cw, 92, "current task (prio 3, 1 kHz)", ["A0 (+A2, A3) software reads", "raw -> V -> mA, low-pass", "starts capture / stream", "watches stream stall", "publishes snapshot"], fill=C_APP)
-    box(d, col[0], 40, cw, 92, "led task (prio 1)", ["toggles LED every 500 ms"], fill=C_APP)
-    box(d, col[0] + 30, 2, cw - 60, 22, "USB CDC -> PC", [], fill=colors.white, tsize=7)
-
+    big, ln = 9.6, 7.6
+    # inputs / memory
+    box(d, 0, 170, 100, 54, "Rider", ["throttle: how hard"], fill=colors.white, tsize=big, lsize=ln)
+    box(d, 140, 272, 170, 46, "Memory", ["hall map, learned once and saved"], fill=C_MOVE, tsize=big, lsize=ln)
+    box(d, 330, 272, 100, 46, "Battery", [], fill=colors.white, tsize=big)
+    # brain
+    box(d, 130, 140, 190, 110, "Teensy: the brain", ["1. where are the magnets?", "2. which 2 coils, how hard?",
+        "3. safe? (stall, power-up)", "", "decides in microseconds"], fill=C_THINK, tsize=10.5, lsize=ln)
+    # power + motor
+    box(d, 345, 170, 85, 54, "Switches", ["MOSFETs"], fill=C_POWER, tsize=big, lsize=ln)
+    box(d, 450, 170, 54, 54, "Motor", ["spins"], fill=C_MOVE, tsize=big, lsize=ln)
+    box(d, 440, 70, 64, 50, "Hall", ["sensors"], fill=C_SENSE, tsize=big, lsize=ln)
+    box(d, 330, 70, 100, 50, "Current", ["sensor (shunt + amp)"], fill=C_SENSE, tsize=big, lsize=ln)
+    box(d, 0, 70, 100, 50, "PC", ["status, live plots"], fill=colors.white, tsize=big, lsize=ln)
     # arrows
-    arrow(d, col[0] + cw / 2, 300, col[0] + cw / 2, 264, "reads / writes", lx=-4, anchor="end")
-    arrow(d, col[1] + 20, 300, col[0] + cw - 4, 250)
-    txt(d, col[0] + cw - 8, 280, "motor task writes", size=6.6, anchor="end")
-    txt(d, col[0] + cw - 8, 272, "(critical section)", size=6.6, anchor="end")
-    arrow(d, col[1] + cw / 2, 300, col[1] + cw / 2, 264, "publishes", lx=4, anchor="start")
-    arrow(d, col[2] + cw / 2, 300, col[2] + cw / 2, 264, "DMA writes", lx=4, anchor="start")
-    arrow(d, col[2] + cw / 2, 132, col[2] + cw / 2, 168, "publishes / reads", lx=4, anchor="start")
-    arrow(d, col[1] + cw / 2, 168, col[1] + cw / 2, 132, "get_snapshot()", lx=4, anchor="start")
-    arrow(d, col[2] + 10, 168, col[1] + cw - 10, 132, "snapshot, stream_read()", lx=6, ly=-10, anchor="start")
-    arrow(d, col[1] + 30, 40, col[0] + cw - 30, 24, "text + binary", lx=-6, ly=6, anchor="end")
-    poly_arrow(d, [(col[1] + 2, 115), (col[1] - 6, 115), (col[1] - 6, 290), (col[1] + 4, 300)], color=ACCENT)
-    d.add(Rect(col[1] - 13, 196, 14, 13, rx=2, ry=2, fillColor=colors.white, strokeColor=ACCENT, strokeWidth=0.6))
-    txt(d, col[1] - 6, 199.5, "'h'", size=6.6, color=ACCENT, anchor="middle", font="Body-B")
+    A = dict(w=1.5, lsize=7.4)
+    arrow(d, 100, 197, 130, 197, **A)
+    arrow(d, 225, 272, 225, 250, "uses", lx=4, anchor="start", **A)
+    arrow(d, 380, 272, 380, 224, "power", lx=4, anchor="start", **A)
+    arrow(d, 320, 197, 345, 197, **A)
+    txt(d, 332, 232, "switch", size=7.4, anchor="middle")
+    txt(d, 332, 224, "signals", size=7.4, anchor="middle")
+    arrow(d, 430, 197, 450, 197, **A)
+    arrow(d, 477, 170, 477, 120, "magnets move", lx=-4, anchor="end", **A)
+    poly_arrow(d, [(472, 70), (472, 44), (260, 44), (260, 140)], "where the magnets are", (370, 32), lsize=7.6)
+    arrow(d, 380, 170, 380, 120, "", **A)
+    poly_arrow(d, [(330, 95), (290, 95), (290, 140)], "amps", (310, 99), lsize=7.6)
+    poly_arrow(d, [(150, 140), (150, 95), (100, 95)], "USB", (125, 99), lsize=7.6)
+    txt(d, w / 2, 8, "Closed loop: rotor motion -> hall state change -> next commutation step -> continued rotation.",
+        size=7.6, anchor="middle", color=ACCENT, font="Body-B")
     return d
 
 
-# ================================================================= DIAGRAM 3: boot flow
-def diagram_boot():
-    w, h = W, 470
-    d = Drawing(w, h)
-    cx = 150
-    box(d, cx - 70, 434, 140, 32, "motor task starts", ["s_running = false (ISR inert)"], fill=C_APP, tsize=7.8, lsize=6.4)
-    arrow(d, cx, 434, cx, 422)
-    box(d, cx - 80, 392, 160, 30, "hall_table_load()", ["read 16 B at NVM offset 0"], fill=colors.white)
-    arrow(d, cx, 392, cx, 376)
-    diamond(d, cx, 350, 190, 52, "magic ok, CRC ok,", ["table valid (E8)?"])
-    # yes -> right
-    arrow(d, cx + 95, 350, 330, 350, "yes", ly=4)
-    box(d, 330, 330, 168, 40, "use stored table", ["from_flash = true", "no motor movement"], fill=C_BSP)
-    # no -> down
-    arrow(d, cx, 324, cx, 300, "no (first boot / erased / corrupt)", lx=6, anchor="start")
-    box(d, cx - 95, 262, 190, 38, "wait_for_standstill()", ["throttle released AND no hall edge", "for 500 ms (E11)"], fill=colors.white)
-    arrow(d, cx, 262, cx, 246)
-    box(d, cx - 95, 208, 190, 38, "identify_halls()  ~2.4 s", ["hold half states i+0.5, i = 0..5 (E7)", "motor moves at duty 20/255"], fill=colors.white)
-    arrow(d, cx, 208, cx, 192)
-    diamond(d, cx, 166, 150, 50, "table valid (E8)?")
-    arrow(d, cx + 75, 166, 330, 166, "yes", ly=4)
-    box(d, 330, 146, 168, 40, "hall_table_save()", ["CRC-8 (E9), 16 B record", "unchanged bytes not rewritten"], fill=C_BSP)
-    arrow(d, cx, 141, cx, 118, "no", lx=5, anchor="start")
-    box(d, cx - 95, 80, 190, 38, "hall_table_forget()", ["magic := 0 (next boot identifies)", "motor stays OFF ('h' to retry)"], fill=C_WARN)
-    # merge into run
-    box(d, 300, 6, 198, 52, "running loop (1 ms)", ["s_running = table valid", "wait_release = true", "(outputs off until throttle = 0)"], fill=C_APP)
-    poly_arrow(d, [(414, 330), (414, 300), (510, 300), (510, 70), (470, 58)], color=MUTED)
-    arrow(d, 414, 146, 414, 58)
-    poly_arrow(d, [(cx, 80), (cx, 32), (300, 32)], "s_running = false", (cx + 4, 36), anchor="start")
-    return d
-
-
-# ================================================================= DIAGRAM 4: drive state machine
-def diagram_states():
-    w, h = W, 218
-    d = Drawing(w, h)
-    bw_, bh_ = 138, 52
-    pos = {"OFF": (10, 160), "WAIT": (183, 160), "RUN": (356, 160), "STALL": (356, 24), "IDENT": (183, 24)}
-    box(d, *pos["OFF"], bw_, bh_, "NO TABLE", ["s_running = false", "all gates off"], fill=C_WARN)
-    box(d, *pos["WAIT"], bw_, bh_, "WAIT RELEASE", ["after boot / re-identify", "duty forced to 0"], fill=colors.HexColor("#FFF7E0"))
-    box(d, *pos["RUN"], bw_, bh_, "ARMED / DRIVING", ["duty = throttle (E2)", "stall window running"], fill=C_BSP)
-    box(d, *pos["STALL"], bw_, bh_, "STALLED", ["all gates off, latched", "stall_count++"], fill=C_WARN)
-    box(d, *pos["IDENT"], bw_, bh_, "IDENTIFYING", ["~2.4 s, motor off except", "identification pulses"], fill=C_HAL)
-    # top row
-    arrow(d, 148, 192, 183, 192, "valid table", ly=4)
-    txt(d, 165.5, 180, "(at boot)", size=6.0, color=MUTED, anchor="middle")
-    arrow(d, 321, 192, 356, 192, "throttle = 0", ly=4)
-    txt(d, 338.5, 180, "(valid ADC)", size=6.0, color=MUTED, anchor="middle")
-    # stall loop
-    arrow(d, 470, 160, 470, 76)
-    txt(d, 474, 124, "driving, no hall", size=6.6)
-    txt(d, 474, 116, "edge for 500 ms", size=6.6)
-    txt(d, 474, 108, "(E12)", size=6.6)
-    arrow(d, 410, 76, 410, 160, "throttle = 0", lx=-4, anchor="end")
-    # identification
-    arrow(d, 225, 160, 225, 76)
-    txt(d, 221, 124, "'h' at", size=6.6, anchor="end")
-    txt(d, 221, 116, "standstill", size=6.6, anchor="end")
-    arrow(d, 368, 160, 321, 66)
-    txt(d, 352, 104, "'h' at standstill", size=6.6, anchor="start")
-    txt(d, 352, 96, "(throttle 0)", size=6.6, anchor="start")
-    arrow(d, 280, 76, 280, 160, "success", lx=4, anchor="start")
-    arrow(d, 100, 160, 183, 66)
-    txt(d, 120, 104, "'h' retry", size=6.6, anchor="end")
-    poly_arrow(d, [(183, 40), (50, 40), (50, 160)], "fail", (54, 96), anchor="start")
-    txt(d, 0, 4, "Standstill = valid throttle reading of 0 AND no hall edge for 500 ms (E11). 'h' while moving or STALLED (throttle held) is rejected.",
-        size=6.6, color=MUTED)
-    return d
-
-
-# ================================================================= DIAGRAM 5: 1 ms loop
-def diagram_loop():
+def fig_turning():
     w, h = W, 300
     d = Drawing(w, h)
-    steps = [("1", "read throttle", "ADC2 -> adc10 -> duty d (E1, E2); ADC error -> d = 0, adc_ok = false"),
-             ("2", "hall edges", "edge_seen = edge counter changed since last ms; remember time of last edge"),
-             ("3", "standstill flag", "idle = released AND (t - t_last_edge >= 500 ms)   (E11)"),
-             ("4", "'h' request?", "if requested AND idle: motor off, identify (2.4 s), save / forget, wait_release = true"),
-             ("5", "release latch", "if released: wait_release = false, stalled = false"),
-             ("6", "drive decision", "drive = running AND NOT wait_release AND NOT stalled AND d > 0   (E13)"),
-             ("7", "stall window", "reset at every edge or when not driving; trip after 500 ms   (E12)"),
-             ("8", "outputs", "critical section: s_duty = drive ? d : 0; commutate() (E4-E6)"),
-             ("9", "snapshot", "copy state for the print task (critical section)")]
-    y = h - 30
-    for n, t, desc in steps:
-        d.add(Rect(0, y, 18, 22, rx=3, ry=3, fillColor=ACCENT, strokeColor=None))
-        txt(d, 9, y + 7.5, n, size=8, color=colors.white, anchor="middle", font="Body-B")
-        d.add(Rect(22, y, 110, 22, rx=3, ry=3, fillColor=C_APP, strokeColor=None))
-        txt(d, 28, y + 7.5, t, size=7.6, font="Body-B")
-        txt(d, 140, y + 7.5, desc, size=7.0, color=INK)
-        y -= 29
-    txt(d, 0, 4, "Runs every 1 ms (vTaskDelayUntil). The hall ISR can commutate between ticks; steps 8 and 9 mask it.", size=6.8, color=MUTED)
+    bw_, bh_ = 175, 58
+    xl, xr = 55, 285
+    yt, yb = 150, 40
+    box(d, xr, 236, bw_, 50, "Rider: throttle", ["how hard to push, 0..100 %"], fill=colors.white, tsize=TS, lsize=LS)
+    box(d, 0, 236, 220, 50, "Safety, always watching", ["no hall change while pushing -> cut power", "after power-up: wait for throttle = 0"],
+        fill=C_WARN, tsize=TS, lsize=LS)
+    box(d, xl, yt, bw_, bh_, "1. Read the hall sensors", ["where are the magnets now?"], fill=C_SENSE, tsize=TS, lsize=LS)
+    box(d, xr, yt, bw_, bh_, "2. Pick 2 coils + strength", ["which coils: from the saved hall map", "strength: from the throttle"], fill=C_THINK, tsize=TS, lsize=LS)
+    box(d, xr, yb, bw_, bh_, "3. Switch the power", ["MOSFETs connect the battery", "to those 2 coils"], fill=C_POWER, tsize=TS, lsize=LS)
+    box(d, xl, yb, bw_, bh_, "4. Motor spins", ["coils pull the magnets", "rotor moves on 60 deg"], fill=C_MOVE, tsize=TS, lsize=LS)
+    arrow(d, xl + bw_, yt + bh_ / 2, xr, yt + bh_ / 2, w=1.4)
+    arrow(d, xr + bw_ / 2, yt, xr + bw_ / 2, yb + bh_, w=1.4)
+    arrow(d, xr, yb + bh_ / 2, xl + bw_, yb + bh_ / 2, w=1.4)
+    arrow(d, xl + bw_ / 2, yb + bh_, xl + bw_ / 2, yt, w=1.4)
+    txt(d, xl + bw_ / 2 - 6, 125, "magnets moved,", size=7.2, anchor="end")
+    txt(d, xl + bw_ / 2 - 6, 115, "hall pattern changes", size=7.2, anchor="end")
+    arrow(d, xr + bw_ / 2, 236, xr + bw_ / 2, yt + bh_, w=1.2)
+    arrow(d, 220, 250, xr, yt + 46, w=1.0, color=colors.HexColor("#B04A4A"))
+    txt(d, 240, 208, "can force power to 0", size=6.8, color=colors.HexColor("#B04A4A"), anchor="end")
+    txt(d, w / 2, 124, "repeats 6 times", size=7.4, anchor="middle", color=ACCENT, font="Body-B")
+    txt(d, w / 2, 114, "per electrical turn", size=7.4, anchor="middle", color=ACCENT, font="Body-B")
+    txt(d, 0, 6, "Steps 1 to 3 run instantly, inside the hall interrupt, every time a hall sensor changes. "
+        "The throttle and safety checks are refreshed 1000 times a second.", size=7.0, color=MUTED)
     return d
 
 
-# ================================================================= DIAGRAM 6: current chain
-def diagram_current():
-    w, h = W, 285
+def fig_powerup():
+    w, h = W, 300
     d = Drawing(w, h)
-    y0 = 170
-    bwid = 74
-    chain = [("shunt", ["R = 1 m\u03A9", "(placeholder)"]), ("amplifier", ["gain G", "+1.65 V bias"]), ("pin A0/A2/A3", ["0..3.3 V"]),
-             ("ADC1 12-bit", ["0..4095", "~5.6 us / conv"]), ("ADC_ETC", ["chain of 3", "(stream)"]), ("eDMA ch 31", ["frame -> ring", "no CPU"])]
-    for i, (t, ls) in enumerate(chain):
-        x = i * (bwid + 11)
-        box(d, x, y0, bwid, 46, t, ls, fill=C_HW if i >= 3 else colors.HexColor("#FAFAFA"), tsize=7.4, lsize=6.4)
-        if i:
-            arrow(d, x - 11, y0 + 23, x, y0 + 23)
-    box(d, 3 * (bwid + 11), y0 + 66, bwid + 85, 34, "PIT3 trigger, 24 MHz clock", ["LDVAL = 24 MHz / f - 1  (E19)"], fill=C_HW, tsize=7.2, lsize=6.4)
-    arrow(d, 3 * (bwid + 11) + 37, y0 + 66, 3 * (bwid + 11) + 37, y0 + 46, "via XBAR", lx=4, anchor="start")
-    # lower row: stream path
-    y1 = 80
-    low = [("RAM2 ring", ["16384 frames", "409.6 ms slack (E23)"]), ("block mean", ["M = 10 -> 4 kHz", "rounded (E21)"]),
-           ("stream packet", ["12 B header +", "<= 255 samples (E25)"]), ("USB CDC", ["print task"]), ("PC", ["sem_tool.py", "live_current_plot.m"])]
-    for i, (t, ls) in enumerate(low):
-        x = w - (i + 1) * (bwid + 14) + 14
-        box(d, x, y1, bwid, 46, t, ls, fill=colors.white if i < 4 else colors.HexColor("#FAFAFA"), tsize=7.4, lsize=6.4)
-        if i:
-            arrow(d, x + bwid + 14, y1 + 23, x + bwid, y1 + 23)
-    poly_arrow(d, [(5 * (bwid + 11) + bwid / 2, y0), (5 * (bwid + 11) + bwid / 2, y0 - 22), (w - bwid / 2, y0 - 22), (w - bwid / 2, y1 + 46)])
-    # software path
-    d.add(Rect(0, 2, w, 56, rx=4, ry=4, fillColor=C_APP, strokeColor=LINE, strokeWidth=0.8))
-    txt(d, 8, 44, "1 kHz software path (current task, when no capture / stream owns ADC1)", size=7.6, font="Body-B")
-    txt(d, 8, 28,"hal_adc_read()  ->  V = raw x 3.3 / 4095 (E14)  ->  I = (V - 1.65) / (G x R) (E16)  ->  low-pass y += 0.05 (x - y) (E17)  ->  snapshot  ->  1 Hz status line", size=7.0)
-    txt(d, 8, 14, "capture: one channel (A0) at 80 kHz for 3 s straight into RAM2 (E18), then sent as SEMCAP + binary", size=7.0, color=MUTED)
+    cx = 250
+    box(d, cx - 70, 262, 140, 32, "Power on", [], fill=colors.white, tsize=TS)
+    arrow(d, cx, 262, cx, 246)
+    diamond(d, cx, 218, 190, 56, "Hall map saved", ["in memory?"])
+    arrow(d, cx + 95, 218, 360, 218, "yes", ly=4, lsize=7.2)
+    box(d, 360, 196, 144, 44, "Use the saved map", ["no motor movement, instant"], fill=C_MOVE, tsize=TS, lsize=LS)
+    arrow(d, cx, 190, cx, 172, "no (first time)", lx=5, anchor="start", lsize=7.2)
+    box(d, cx - 75, 130, 150, 42, "Wait until still", ["wheel not turning, throttle off"], fill=colors.white, tsize=TS, lsize=LS)
+    arrow(d, cx, 130, cx, 114)
+    box(d, cx - 75, 62, 150, 52, "Learn the motor (~2.4 s)", ["nudge it to 6 positions,", "note the hall pattern at each"], fill=C_SENSE, tsize=TS, lsize=LS)
+    arrow(d, cx + 75, 88, 360, 88, "ok", ly=4, lsize=7.2)
+    box(d, 360, 70, 144, 36, "Save map to memory", [], fill=C_MOVE, tsize=TS)
+    arrow(d, cx - 75, 88, 125, 88, "fails", ly=4, lsize=7.2)
+    box(d, 0, 66, 125, 44, "Stay off", ["fix wiring, 'h' to retry"], fill=C_WARN, tsize=TS, lsize=LS)
+    box(d, 360, 130, 144, 42, "Wait for throttle = 0", ["then ready to drive"], fill=C_THINK, tsize=TS, lsize=LS)
+    arrow(d, 432, 196, 432, 172, w=1.1)
+    arrow(d, 432, 106, 432, 130, w=1.1)
+    txt(d, 0, 30, "Learning only happens when nothing valid is saved (first power-up, or after a failed re-learn).", size=7.0, color=MUTED)
+    txt(d, 0, 18, "Sending 'h' over USB while the wheel is still re-learns on purpose, e.g. after changing the motor.", size=7.0, color=MUTED)
+    return d
+
+
+def fig_stall():
+    w, h = W, 150
+    d = Drawing(w, h)
+    box(d, 0, 50, 115, 48, "Throttle pressed", ["coils powered"], fill=C_THINK, tsize=TS, lsize=LS)
+    arrow(d, 115, 74, 132, 74)
+    diamond(d, 200, 74, 136, 64, "Wheel turning?", ["hall change within 0.5 s"])
+    arrow(d, 268, 74, 288, 74, "no", ly=4, lsize=7.2)
+    box(d, 288, 50, 100, 48, "Cut all power", ["count the stall"], fill=C_WARN, tsize=TS, lsize=LS)
+    arrow(d, 388, 74, 404, 74)
+    box(d, 404, 50, 100, 48, "Rider lets go", ["throttle = 0 -> armed"], fill=colors.white, tsize=TS, lsize=LS)
+    poly_arrow(d, [(200, 106), (200, 126), (57, 126), (57, 98)], "yes: keep driving", (128, 130), lsize=7.2)
+    poly_arrow(d, [(454, 50), (454, 22), (57, 22), (57, 50)], "press again to retry", (250, 12), lsize=7.2)
+    return d
+
+
+def fig_current():
+    w, h = W, 175
+    d = Drawing(w, h)
+    bw_ = 76
+    gap = (w - 6 * bw_) / 5
+    steps = [("Shunt", ["tiny resistor in the", "motor current path"], colors.white),
+             ("Small voltage", ["I x R", "1 mOhm: 1 mV per A"], colors.white),
+             ("Amplifier", ["x G, centred", "on 1.65 V"], C_SENSE),
+             ("Teensy ADC", ["voltage -> number", "0 .. 4095"], C_THINK),
+             ("Firmware", ["number -> amps", "(equation E16)"], C_THINK),
+             ("PC", ["status line,", "live plot"], colors.white)]
+    for k, (t, ls, f) in enumerate(steps):
+        x = k * (bw_ + gap)
+        box(d, x, 100, bw_, 54, t, ls, fill=f, tsize=8.4, lsize=6.8)
+        if k:
+            arrow(d, x - gap, 127, x, 127, w=1.2)
+    ax = 2 * (bw_ + gap)
+    chans = [("A3:  G = 100", "+/- 16.5 A, finest steps"), ("A0:  G = 50", "+/- 33 A"), ("A2:  G = 20", "+/- 82.5 A, coarsest")]
+    for k, (t, l) in enumerate(chans):
+        x = 60 + k * 132
+        box(d, x, 18, 124, 40, t, [l], fill=colors.HexColor("#FFF7E0"), tsize=8.2, lsize=6.8)
+    poly_arrow(d, [(ax + bw_ / 2, 100), (ax + bw_ / 2, 76), (252, 76), (252, 58)], None)
+    txt(d, ax + bw_ / 2 + 4, 82, "three amplifiers with different gains", size=6.8)
+    txt(d, 0, 4, "Bigger gain = finer steps but a smaller range before the amplifier output hits 0 V or 3.3 V (section 3.2).", size=7.0, color=MUTED)
+    return d
+
+
+def fig_workers():
+    w, h = W, 140
+    d = Drawing(w, h)
+    bw_ = (w - 4 * 8) / 5
+    ws = [("Reflex", ["hall interrupt", "the instant a hall changes:", "power the next 2 coils"], C_POWER),
+          ("Motor brain", ["every 1 ms", "throttle, safety,", "hall map memory"], C_THINK),
+          ("Current meter", ["every 1 ms", "reads A0, A2, A3", "fast capture / stream"], C_SENSE),
+          ("Messenger", ["talks to the PC", "over USB", "commands c, s, x, h"], colors.white),
+          ("Heartbeat", ["blinks the LED", "every 0.5 s", "(still alive)"], colors.white)]
+    for k, (t, ls, f) in enumerate(ws):
+        box(d, k * (bw_ + 8), 30, bw_, 66, t, ls, fill=f, tsize=8.8, lsize=6.9)
+    arrow(d, 10, 116, w - 10, 116, w=1.2)
+    txt(d, 10, 122, "most urgent: interrupts everything", size=7.0, anchor="start")
+    txt(d, w - 10, 122, "least urgent: runs when idle", size=7.0, anchor="end")
+    txt(d, 0, 10, "They share information through small snapshots, copied in one go so no one reads a half-updated value.",
+        size=7.0, color=MUTED)
     return d
 
 
@@ -469,16 +379,13 @@ def i(v):  # italic math variable
 story = []
 story.append(Spacer(1, 30))
 story.append(P("SEM motor controller firmware", "title"))
-story.append(P("Equations and program architecture, as implemented on branch samudra_dev (Teensy 4.0, FreeRTOS)", "subtitle"))
+story.append(P("How it works, and every equation it uses (Teensy 4.0, branch samudra_dev)", "subtitle"))
 story.append(P(
-    "This document lists every equation the firmware uses, grouped by subsystem, and draws how the program is put together: "
-    "the software layers, the tasks and the interrupt, the motor-control start-up and run logic, and the current-measurement "
-    "signal chain. Each equation gives its symbols, the constants actually used in the code, a worked example and the file and "
-    "function where it lives, so it can be checked against the source."))
-story.append(P(
-    "Scope: the six-step hall motor control with the stored hall table and stall detection, current measurement (A0, A2, A3) "
-    "with capture and streaming, and the sinusoidal look-up-table bench test (test/sine_lut), which follows Microchip AN3453. "
-    "Section 7 maps the AN3453 equations to what the firmware does."))
+    "Section 1 explains in plain terms what the controller does: how it turns the motor, what happens at power-up, how it "
+    "protects itself, how it measures current, and how the work is split up inside the Teensy. Sections 2 and 3 then list "
+    "every equation the firmware uses, with its symbols, the real constants from the code, a worked example and the "
+    "function where it lives. Section 3.2 shows how the current-sense shunt and amplifier gain are chosen and checks the "
+    "values in the code against those rules."))
 story.append(Spacer(1, 6))
 toc = TableOfContents()
 toc.levelStyles = [S["toc1"], S["toc2"]]
@@ -490,53 +397,49 @@ story.append(P("<b>Conventions.</b> " + M("⌊<i>x</i>⌋") + " is integer (trun
                + M("⊕") + " is bitwise XOR; " + M("∧") + " is logical AND; times are in ms unless stated; ADC counts are raw integers.", "small"))
 story.append(PageBreak())
 
-# ---- 1 architecture
-story.append(P("1. Program architecture", "h1"))
-story.append(P("1.1 Software layers and hardware", "h2"))
-story.append(P("Each layer only calls the one below it. Application code never touches registers directly: pins and "
-               "peripherals go through the BSP, the ADC through the HAL, and both sit on the PJRC Teensy core."))
-story.append(diagram_layers())
-story.append(P("Figure 1. Layers from the PC tools down to the motor. Pin numbers are Teensy 4.0 pin numbers.", "caption"))
+# ---- 1 architecture (abstract)
+story.append(P("1. How the controller works", "h1"))
+story.append(P("The whole controller on one page. The figures after it zoom into each part.", "body"))
+story.append(fig_overview())
+story.append(P("Figure 0. System overview. Inputs (throttle, hall sensors, phase current) are processed by the Teensy 4.0, which drives "
+               "the three-phase MOSFET bridge using the hall-to-step table held in non-volatile memory.", "caption"))
+story.append(PageBreak())
+story.append(P("1.1 Turning the motor", "h2"))
+story.append(P("The motor has three coils and a ring of magnets. Three hall sensors tell the controller roughly where the "
+               "magnets are. The controller's whole job is a loop: look where the magnets are, power the two coils that will "
+               "pull them forward, and as soon as they move, do it again for the next position."))
+story.append(fig_turning())
+story.append(P("Figure 1. Six-step commutation loop. Rotor position from the hall sensors selects the energised phase pair; "
+               "the throttle sets only the PWM duty cycle applied to that pair.", "caption"))
 story.append(PageBreak())
 
-story.append(P("1.2 Tasks, interrupt and shared data", "h2"))
-story.append(P("Four FreeRTOS tasks plus the hall interrupt. Higher number = higher priority. Data moves between them only "
-               "through snapshots copied inside critical sections, so no task ever reads a half-written value. The hall "
-               "interrupt runs at NVIC priority 128, which the FreeRTOS critical sections mask (BASEPRI 0x20), so the motor "
-               "task can update the outputs without racing the interrupt."))
-story.append(diagram_runtime())
-story.append(P("Figure 2. Runtime view. Yellow boxes are shared data; red boxes run without the scheduler.", "caption"))
-story.append(ref_table([
-    ["Task / ISR", "Priority", "Period", "Stack", "Owns"],
-    ["hall ISR", "NVIC 128", "every hall edge", "main stack", "commutation between task ticks"],
-    ["motor", "4", "1 ms", "512 words", "ADC2 (throttle), gate pins, hall table, NVM writes"],
-    ["current_meas", "3", "1 ms", "512 words", "ADC1, PIT3, DMA 31, capture buffer"],
-    ["print / command", "2", "10 ms poll, 1 s status", "512 words", "USB output (only writer while streaming)"],
-    ["led", "1", "500 ms", "256 words", "LED pin"],
-], [1.15 * inch, 0.75 * inch, 1.3 * inch, 0.85 * inch, W - 4.05 * inch]))
+story.append(P("1.2 Power-up: remember or learn", "h2"))
+story.append(P("Which coils to power for each hall pattern depends on how the motor and sensors are wired, so the controller has "
+               "to learn it once. It saves what it learned, so every later power-up starts instantly."))
+story.append(fig_powerup())
+story.append(P("Figure 2. Power-up sequence. A valid stored hall table is loaded from flash; otherwise identification runs at "
+               "standstill and the result is saved. Drive remains disabled until the throttle is observed at zero.", "caption"))
+
+story.append(P("1.3 Stall protection", "h2"))
+story.append(P("If the coils are powered but the wheel does not turn, all the current goes into heat. The controller notices "
+               "that the hall sensors stopped changing and cuts the power."))
+story.append(fig_stall())
+story.append(P("Figure 3. Stall protection. If no hall transition occurs for 500 ms while drive is commanded "
+               "(MOTOR_STALL_TIMEOUT_MS), PWM output is disabled and latched off until the throttle is released.", "caption"))
 story.append(PageBreak())
 
-story.append(P("1.3 Motor control: start-up", "h2"))
-story.append(P("The hall table is read from flash at power-up. Identification (motor moves) only happens when no valid table "
-               "is stored, and only at standstill, because whatever it finds is saved and reused on every later boot."))
-story.append(diagram_boot())
-story.append(P("Figure 3. Start-up flow in motor_control_task(). Green = flash access, red = failure path.", "caption"))
-story.append(PageBreak())
+story.append(P("1.4 Measuring current", "h2"))
+story.append(P("The current is too large to measure directly, so it flows through a very small resistor (the shunt). The tiny "
+               "voltage across it is amplified, read by the Teensy as a number, and turned back into amps."))
+story.append(fig_current())
+story.append(P("Figure 4. Current measurement chain: shunt resistor, current-sense amplifier with 1.65 V reference, "
+               "ADC conversion, and scaling to amperes.", "caption"))
 
-story.append(P("1.4 Motor control: drive states", "h2"))
-story.append(diagram_states())
-story.append(P("Figure 4. When the outputs may be driven. Leaving WAIT RELEASE and STALLED both need a valid throttle "
-               "reading of 0, so an ADC error (which also reads 0) cannot re-arm the motor.", "caption"))
-story.append(P("1.5 Motor control: one 1 ms loop", "h2"))
-story.append(diagram_loop())
-story.append(P("Figure 5. Order of operations in each period of motor_control_task().", "caption"))
-story.append(PageBreak())
-
-story.append(P("1.6 Current measurement signal chain", "h2"))
-story.append(P("Two paths share ADC1: a 1 kHz software path for the status line, and hardware-timed capture / stream paths "
-               "that run with no CPU involvement until the data is sent to the PC."))
-story.append(diagram_current())
-story.append(P("Figure 6. From the shunt to the PC. Red boxes are on-chip hardware.", "caption"))
+story.append(P("1.5 Who does what inside the Teensy", "h2"))
+story.append(P("The work is split into separate jobs that run side by side. The more urgent a job, the sooner it gets the processor."))
+story.append(fig_workers())
+story.append(P("Figure 5. Firmware execution contexts, ordered by priority from the hall interrupt down to the "
+               "lowest-priority FreeRTOS task.", "caption"))
 story.append(CondPageBreak(3 * inch))
 
 # ---- 2 motor control equations
@@ -625,6 +528,7 @@ story.append(eq("Drive enable and applied duty",
 story.append(CondPageBreak(2.5 * inch))
 story.append(P("3. Current measurement equations", "h1"))
 story.append(P("Files: src/tasks/current_measyrement/current_measurement.c, libs/hal/adc/hal_adc.c, scripts/sem_tool.py and live_current_plot.m (same formulas on the PC)."))
+story.append(P("3.1 From current to an ADC number and back", "h2"))
 story.append(eq("ADC counts to volts",
                 f"{i('V')} = {i('r')} · 3.3 / 4095",
                 [(f"{i('r')}", "12-bit reading 0..4095"), ("3.3 V", "HAL_ADC_VREF_V (Teensy 4.0 ADC reference = 3.3 V supply)")],
@@ -638,6 +542,68 @@ story.append(eq("Voltage to current",
                  (f"{i('R')}<sub>shunt</sub>", "0.001 Ω (marked \"example\" in the code: confirm against the board)")],
                 "current_meas_raw_to_milliamps()",
                 example="Full scale " + M("± 1.65 / (G R)") + ": A0 ± 33 A, A2 ± 82.5 A, A3 ± 16.5 A. One count is 16.1 mA (A0), 40.3 mA (A2), 8.06 mA (A3)."))
+story.append(P("3.2 Choosing the shunt resistor and the amplifier gain", "h2"))
+story.append(P("The design reason for the values in the code (1 mΩ, gains 50 / 20 / 100) is not recorded anywhere in the "
+               "repository, and the code marks the 1 mΩ as an example value. So this section gives the design equations used to "
+               "choose a shunt and a gain, shows what the current values give when put through them, and lists what is "
+               "still needed to confirm the choice."))
+story.append(eq("Amplifier output",
+                f"{i('V')}<sub>out</sub> = {i('V')}<sub>mid</sub> + {i('G')} · {i('R')} · {i('I')}",
+                [(f"{i('G')} · {i('R')}", "the transfer factor in volts per amp. With R = 1 mΩ: 20, 50 or 100 mV/A")],
+                "inverse of E16",
+                note="The output must stay inside 0..3.3 V (in practice a little less: real amplifier outputs do not reach the rails)."))
+story.append(eq("Usable current range, and the gain rule",
+                f"{i('I')}<sub>FS</sub> = ± {i('V')}<sub>mid</sub> / ({i('G')} {i('R')}) = ± 1.65 V / ({i('G')} {i('R')})   →   "
+                f"{i('G')} {i('R')} ≤ 1.65 V / ( {i('k')} · {i('I')}<sub>peak</sub> )",
+                [(f"{i('I')}<sub>peak</sub>", "highest current to measure (start-up / stall peak)"),
+                 (f"{i('k')}", "headroom for spikes, for example 1.2 to 1.5")],
+                None,
+                example="to measure " + M("I<sub>peak</sub> = 25 A") + " with " + M("k = 1.3") + ": " + M("G R ≤ 1.65 / 32.5 = 50.8 mV/A")
+                        + ", so " + M("G = 50") + " with " + M("R = 1 mΩ") + " (50 mV/A) fits. (Illustration: the real peak current is not recorded.)"))
+story.append(eq("Resolution: amps per ADC count",
+                f"Δ{i('I')} = ( 3.3 V / 4095 ) / ( {i('G')} {i('R')} ) = 0.806 mV / ( {i('G')} {i('R')} )",
+                [], None, note="Bigger " + M("G R") + " gives finer steps, but a smaller range (E18). That is the main trade-off."))
+story.append(eq("Noise in amps",
+                f"σ<sub>{i('I')}</sub> = σ<sub>counts</sub> · Δ{i('I')} ,   σ<sub>counts</sub> ≈ 3.7 raw ,  ≈ 1.2 after 10× averaging",
+                [("3.7 / 1.2", "measured ADC noise in counts rms, from current_measurement.h")],
+                None, example="A0 (" + M("G = 50") + "): " + M("3.7 × 16.1 mA ≈ 60 mA") + " rms raw, about 19 mA in the 4 kHz stream."))
+story.append(eq("Shunt power and efficiency loss",
+                f"{i('P')} = {i('I')}<sub>rms</sub><super>2</super> {i('R')} ,   {i('P')}<sub>peak</sub> = {i('I')}<sub>peak</sub><super>2</super> {i('R')} ,   "
+                f"loss fraction = {i('I')} {i('R')} / {i('V')}<sub>bus</sub>",
+                [("rating", "pick a shunt rated for at least about 2 × the continuous power")],
+                None, example="20 A through 1 mΩ: " + M("P = 0.4 W") + ", 20 mV dropped. A bigger R is more accurate (E22) but wastes more power."))
+story.append(eq("Errors that do not come from the ADC",
+                f"{i('I')}<sub>err</sub> = {i('V')}<sub>os</sub> / {i('R')}   ,   {i('I')}<sub>err</sub> = Δ{i('V')}<sub>mid</sub> / ({i('G')} {i('R')})   ,   "
+                f"Δ{i('I')}/{i('I')} = Δ{i('R')}/{i('R')} + Δ{i('G')}/{i('G')}",
+                [(f"{i('V')}<sub>os</sub>", "amplifier input offset voltage. The gain cancels out, so only a bigger R reduces this error"),
+                 (f"Δ{i('V')}<sub>mid</sub>", "error in the assumed 1.65 V zero point (not calibrated in the firmware)"),
+                 (f"Δ{i('R')}, Δ{i('G')}", "shunt and gain tolerances: they scale every reading")],
+                None,
+                example="a 10 mV error in the zero point reads as 0.5 A (G = 20), 0.2 A (G = 50) or 0.1 A (G = 100); "
+                        "a 100 µV offset in 1 mΩ is 0.1 A at any gain."))
+story.append(P("<b>What the values in the code give</b> (R = 1 mΩ, from E18 to E22):", "body"))
+story.append(ref_table([
+    ["Channel", "Gain", "G · R", "Range", "1 count", "Noise raw / avg", "Shunt power at full range", "Suits"],
+    ["A3 (pin 17)", "100", "100 mV/A", "± 16.5 A", "8.1 mA", "30 / 10 mA", "0.27 W", "small currents, finest steps"],
+    ["A0 (pin 14)", "50", "50 mV/A", "± 33 A", "16.1 mA", "60 / 19 mA", "1.1 W", "middle range"],
+    ["A2 (pin 16)", "20", "20 mV/A", "± 82.5 A", "40.3 mA", "149 / 48 mA", "6.8 W", "big peaks. A 1 mΩ shunt would have to take 6.8 W at full range, so the shunt rating sets the limit, not the amplifier"],
+], [0.75 * inch, 0.42 * inch, 0.72 * inch, 0.66 * inch, 0.62 * inch, 0.85 * inch, 0.8 * inch, W - 4.82 * inch]))
+story.append(Spacer(1, 8))
+_proc = [P("<b>How to choose them (procedure)</b>", "body")]
+for n, t in enumerate([
+        "Find the peak current " + M("I<sub>peak</sub>") + " (start-up / stall) and the continuous current " + M("I<sub>rms</sub>") + ", from the motor data or a capture.",
+        "Choose the shunt " + M("R") + ": as large as the power loss allows (E21), because a larger R makes the offset error smaller (E22). Check the power rating at " + M("I<sub>peak</sub>") + ".",
+        "Choose the gain: the largest available gain with " + M("G ≤ 1.65 V / (k I<sub>peak</sub> R)") + " (E18).",
+        "Check that 1 count and the noise (E19, E20) are small enough for the smallest current you care about.",
+        "On the bench: measure the output at 0 A (real " + M("V<sub>mid</sub>") + ") and at one known current (real " + M("G R") + "), and put the measured numbers in the code."], 1):
+    _proc.append(P(f"{n}. {t}", "small"))
+_proc.append(Spacer(1, 4))
+_proc.append(P("<b>Still needed to confirm the choice:</b> the motor's peak and continuous current, the shunt actually fitted "
+               "(value, power rating, tolerance) and the amplifier part (which gains it offers). Until then the 1 mΩ in the "
+               "code is a placeholder and every current reading scales with it.", "small"))
+story.append(KeepTogether(_proc))
+story.append(Spacer(1, 6))
+story.append(P("3.3 Filtering, capture and streaming", "h2"))
 story.append(eq("Display low-pass filter",
                 f"{i('y')}<sub>{i('n')}</sub> = {i('y')}<sub>{i('n')}−1</sub> + α ( {i('x')}<sub>{i('n')}</sub> − {i('y')}<sub>{i('n')}−1</sub> ) ,   α = 0.05 ,  {i('T')}<sub>s</sub> = 1 ms",
                 [("τ", M("−T<sub>s</sub> / ln(1 − α) = 19.5 ms") + " (≈ " + M("T<sub>s</sub>/α = 20 ms") + ")"),
@@ -674,49 +640,9 @@ story.append(eq("Packet and capture checksums",
                 [("count", "≤ 255 values = 85 frames × 3 channels"), ("header", "magic 0xA55A, count, seq, flags (bit0 = gap), sum")],
                 "stream_service() in main.c, capture path in current_measurement.c"))
 
-# ---- 4 sine test
-story.append(CondPageBreak(2.5 * inch))
-story.append(P("4. Sinusoidal look-up-table test (test/sine_lut)", "h1"))
-story.append(P("A separate bench firmware (not the motor firmware) that produces AN3453-style sinusoidal, SVPWM and "
-               "DPWM phase voltages for the scope. Table generated by gen_sine_lut.py, played by sine_test.c."))
-story.append(eq("Phase voltages",
-                f"{i('v')}<sub>{i('k')}</sub>(θ) = sin( θ − {i('k')} · 120° ) ,   {i('k')} = 0, 1, 2",
-                [], "gen_sine_lut.py phase_voltages()"))
-story.append(eq("Stored waveform g(θ) for each mode",
-                f"sine:  {i('g')} = ½ {i('v')}<sub>0</sub><br/>svpwm:  {i('g')} = ½ ( {i('v')}<sub>0</sub> − (max {i('v')} + min {i('v')}) / 2 )<br/>dpwm:  {i('g')} = ½ ( {i('v')}<sub>0</sub> − min {i('v')} )",
-                [("svpwm", "min-max (third-harmonic) injection; same line-to-line voltage as sine"),
-                 ("dpwm", "bottom-clamped: each phase sits at 0 for 120° (the AN3453 Fig. 2-3 \"saddle\")")],
-                "gen_sine_lut.py g_value()"))
-story.append(eq("Table quantisation (Q15)",
-                f"{i('q')}[{i('n')}] = clamp( round( {i('g')}(2π {i('n')} / {i('N')}) · 32768 ), −32768, 32767 ) ,   {i('N')} = 192",
-                [(f"{i('N')}", "steps per electrical cycle, multiple of 6 (192 = 6 sectors × 32, as AN3453)")],
-                "gen_sine_lut.py make_table() → sine_lut.h"))
-story.append(eq("Phase accumulator",
-                f"Δφ = ⌊ {i('f')}<sub>e</sub> · 2<super>32</super> / 20000 ⌋ ,   φ ← φ + Δφ (mod 2<super>32</super>) ,   {i('n')}<sub>A</sub> = ( φ · {i('N')} ) ≫ 32",
-                [(f"{i('f')}<sub>e</sub>", "electrical frequency 1..1000 Hz"), ("20000", "duty updates per second (SINE_TEST_UPDATE_HZ)")],
-                "update_phase_inc(), update loop in sine_test.c",
-                example=M("f<sub>e</sub> = 50 Hz → Δφ = 10 737 418") + "; 400 updates per electrical cycle."))
-story.append(eq("120° phase offsets",
-                f"{i('n')}<sub>B</sub> = ( {i('n')}<sub>A</sub> + 2{i('N')}/3 ) mod {i('N')} ,   {i('n')}<sub>C</sub> = ( {i('n')}<sub>A</sub> + {i('N')}/3 ) mod {i('N')}   (B and C swap for reverse)",
-                [], "phase_indices()"))
-story.append(eq("Duty counts",
-                f"duty = clamp( {i('o')} + {i('q')} · {i('m')}<sub>‰</sub> · 4096 / (32768 · 1000) , 0 , 4095 )",
-                [(f"{i('o')}", "2048 for sine / svpwm (centred), 0 for dpwm"),
-                 (f"{i('m')}<sub>‰</sub>", "modulation index in 1/1000; max 1000 (sine) or 1154 = 2/√3 (svpwm, dpwm)")],
-                "duty_at()", example="sine, " + M("m = 0.9") + ", peak " + M("q = 16384 → 2048 + 1843 = 3891") + " of 4095."))
-story.append(eq("Centre-aligned pulse",
-                f"on for  [ ({i('P')} − {i('d')}) / 2 ,  ({i('P')} + {i('d')}) / 2 )  of each period {i('P')} ,   {i('f')}<sub>PWM</sub> = 40 kHz",
-                [], "FlexPWM set-up in sine_test.c", note="The three FlexPWM submodules (FlexPWM4 SM0/SM1, FlexPWM2 SM0) are synchronised to start each period together, "
-                     "so every phase's pulse is centred in the same period (AN3453 also uses centre-aligned 40 kHz)."))
-story.append(eq("Potentiometer filter and scaling",
-                f"{i('s')} ← {i('s')} + {i('r')} − ⌊{i('s')}/8⌋ ,   {i('r')}<sub>f</sub> = {i('s')}/8 ,   out = ({i('r')}<sub>f</sub> − 62) · scale / (4033 − 62)",
-                [("filter", "IIR with α = 1/8 at 100 Hz: τ = −10 ms / ln(7/8) ≈ 75 ms"),
-                 ("62 / 4033", "0.05 V / 3.25 V dead-bands; frequency mode: " + M("f = 1 + out(199)") + " Hz")],
-                "pot_service(), pot_scale()"))
-
 # ---- 5 constants
 story.append(CondPageBreak(3 * inch))
-story.append(P("5. Constants used above", "h1"))
+story.append(P("4. Constants used above", "h1"))
 story.append(ref_table([
     ["Constant", "Value", "Where"],
     ["MOTOR_PWM_FREQ_HZ", "8000", "motor_control.h"],
@@ -735,43 +661,35 @@ story.append(ref_table([
     ["CURRENT_MEAS_CAPTURE_RATE_HZ / SAMPLES", "80 000 / 240 000", "current_measurement.h"],
     ["CURRENT_MEAS_STREAM_RATE_HZ / AVERAGE", "40 000 / 10", "current_measurement.h"],
     ["CURRENT_MEAS_STREAM_RING_FRAMES / MAX_GAP_MS", "16 384 / 100", "current_measurement.h"],
-    ["SINE_LUT_STEPS / Q15", "192 / 32768", "sine_lut.h"],
-    ["SINE_TEST_PWM_FREQ_HZ / BITS / UPDATE_HZ", "40 000 / 12 / 20 000", "sine_test.c"],
     ["configTICK_RATE_HZ / TOTAL_HEAP_SIZE", "1000 / 64 KB", "FreeRTOSConfig.h"],
 ], [2.75 * inch, 1.6 * inch, W - 4.35 * inch]))
 
 # ---- 6 open points
 story.append(Spacer(1, 10))
-story.append(P("6. Points to confirm on the hardware", "h1"))
+story.append(P("5. Points to confirm on the hardware", "h1"))
 story.append(ref_table([
     ["Item", "Why it matters"],
-    ["Shunt resistance 0.001 Ω", "Marked as an example value in the code; every current in E16 scales with it."],
-    ["1.65 V zero-current point", "Assumed, not calibrated. An offset error shows up directly as a constant current error."],
+    ["Shunt 0.001 Ω and gains 50 / 20 / 100", "Design reason not recorded and the shunt is marked as an example value; every current scales with G·R. See section 3.2 for how to choose and confirm them."],
+    ["1.65 V zero-current point", "Assumed, not calibrated: a 10 mV error reads as 0.1 to 0.5 A depending on the gain (E22)."],
     ["Stall timeout 500 ms", "Must allow pulling away under load (hill start) but limit time at stall current."],
     ["Hall vote tie rule (E4)", "2 of 4 counts as 1; harmless with clean halls, slightly biased with noisy ones."],
     ["EEPROM area after reflashing", "Expected to survive Teensy Loader; check the status line shows table=flash after a reflash."],
 ], [2.0 * inch, W - 2.0 * inch]))
 
-# ---- 7 AN3453 cross reference
-story.append(CondPageBreak(3 * inch))
-story.append(P("7. Microchip AN3453 equations and where they apply", "h1"))
-story.append(ref_table([
-    ["AN3453", "Equation", "In this firmware"],
-    ["Eq. 3-1", "Compare = CLK / (f<sub>hall</sub> × N)  (subdivide each hall period)", "Not used. The motor runs six-step; the sine test uses a free-running phase accumulator (E29) instead of hall timing."],
-    ["Eq. 3-2", "TMR4 period = (N + 1) / CLK", "Not used (same reason)."],
-    ["Table 2-1", "SVPWM switching times T0, T1, T2 per sector", "Realised as the svpwm / dpwm tables (E27, E28) instead of computing T0, T1, T2 at run time."],
-    ["Eq. 4-1", "DMA source size = element size × elements", "Not used; duties are written by the CPU at 20 kHz."],
-    ["Eq. 4-2", "PR = CLK / (f<sub>sw</sub> × prescale × 2) − 1  (centre-aligned)", "Same idea in the sine test: 40 kHz centre-aligned FlexPWM (E32)."],
-    ["Eq. 4-3", "duty register = PR × duty % / 100", "E3 (motor, 8-bit) and E31 (sine test, 12-bit)."],
-    ["Eq. 5-1", "I = (V<sub>DD</sub> − V<sub>BIAS</sub>) / (R<sub>SHUNT</sub> × A<sub>V</sub>)", "E16, with V<sub>mid</sub> = 1.65 V as the bias, per channel gain."],
-    ["Eq. 5-2", "PR2 = CLK / (hall period × prescale × postscale)  (stall timer)", "E12: software window MOTOR_STALL_TIMEOUT_MS in the 1 kHz task, reset on every hall edge (all three halls, not only Hall B)."],
-    ["§ 5.1", "Overcurrent: comparator vs DAC every 50 ms, 500 ms start-up blank", "Not implemented yet. The A0 / A2 / A3 measurements (E14-E16) are available for it."],
-], [0.75 * inch, 2.45 * inch, W - 3.2 * inch]))
-
 
 def build():
     doc = Doc(OUT)
     doc.multiBuild(story)
+    # the overview figure on its own, for slides
+    import os
+    from reportlab.graphics import renderPDF
+    fig_pdf = os.path.join(os.path.dirname(os.path.abspath(OUT)), "system_overview.pdf")
+    renderPDF.drawToFile(fig_overview(), fig_pdf)
+    try:
+        import pymupdf
+        pymupdf.open(fig_pdf)[0].get_pixmap(dpi=200).save(fig_pdf[:-4] + ".png")
+    except ImportError:
+        pass
 
 
 build()
