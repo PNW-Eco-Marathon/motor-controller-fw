@@ -16,12 +16,14 @@
  *     switching, so even with the power stage populated and powered nothing can shoot through
  *   - pin 2 = scope trigger: high for the first half of every electrical cycle (phase A at 0 deg)
  *
- * Throttle on pin 15 (A1, the same throttle input as the motor firmware): bench supply 0..3.3 V
- * or a pot (ends to 3.3 V / GND, wiper to pin 15). NEVER above 3.3 V. Common GND with the Teensy.
- * 0 V -> 0 %, 3.3 V -> 100 % (THROTTLE_LOW/HIGH). If pin 15 reads < 0.1 V at boot the sine runs at
- * MOD_DEFAULT_PM until the throttle rises above 0.1 V, then the throttle owns it.
- * 'p' cycles what it sets: AMPLITUDE (throttle 0 % = m 0 = flat 50 % duty, no sine) -> FREQUENCY
- * (1..POT_FREQ_MAX_HZ, amplitude from the keys) -> OFF (keys only).
+ * Throttle on pin 15 (A1, the same throttle input as the motor firmware): the Hall throttle, or a
+ * bench supply / pot. NEVER above 3.3 V. Common GND with the Teensy.
+ * 0.48 V -> 0 %, 2.29 V -> 100 % (THROTTLE_LOW/HIGH, same as the motor firmware); m below
+ * MOD_OFF_PM = all outputs OFF. If pin 15 reads < 0.1 V at boot the outputs stay OFF (m = 0, raise
+ * it with ']') until the throttle rises above 0.1 V, then the throttle owns it.
+ * Default mode is DPWM (the AN3453 table): duty goes smoothly to 0 % as the throttle goes to 0.
+ * 'p' cycles what it sets: AMPLITUDE -> FREQUENCY (1..POT_FREQ_MAX_HZ, amplitude from the keys)
+ * -> OFF (keys only).
  * While the throttle owns a value, the matching keys are ignored.
  *
  * Looking at it on the scope:
@@ -69,10 +71,12 @@
 #define POT_ADC_MAX       ((1U << POT_ADC_BITS) - 1U)
 #define POT_READ_MS       10U   /* 100 Hz pot sampling */
 #define POT_FILTER_SHIFT  3U    /* IIR: new = old + (raw - old) / 8, kills wiper noise */
-/* Full 0..3.3 V range (bench supply / pot), small deadband at both ends. For a real Hall throttle
- * use 600 / 2840 (= MOTOR_THROTTLE_LOW/HIGH 150 / 710 in 10-bit, 0.48..2.29 V). */
-#define THROTTLE_LOW      62U   /* 0.05 V and below = 0 % */
-#define THROTTLE_HIGH     4033U /* 3.25 V and above = 100 % */
+/* Real Hall throttle: 600 / 2840 = MOTOR_THROTTLE_LOW/HIGH 150 / 710 (10-bit) in 12-bit counts,
+ * 0.48..2.29 V. The throttle rests at ~0.48 V, so anything up to THROTTLE_LOW is 0 %.
+ * (Bench supply / pot over the full range instead: 62 / 4033 = 0.05..3.25 V.) */
+#define THROTTLE_LOW      600U  /* 0.48 V and below = 0 % */
+#define THROTTLE_HIGH     2840U /* 2.29 V and above = 100 % */
+#define MOD_OFF_PM        30U   /* m below 0.03 = all outputs OFF (throttle noise at rest) */
 #define POT_PRINT_DELTA   40U   /* also print status when the raw reading moves this much */
 #define POT_ABSENT_MAX    124U  /* < 0.1 V at boot = nothing on pin 15: start with keys, m = default */
 #define POT_FREQ_MAX_HZ   200U
@@ -101,7 +105,10 @@ static const char *const    s_names[MODE_COUNT]  = {"sine", "svpwm", "dpwm"};
 static const bool           s_half_offset[MODE_COUNT] = {true, true, false};
 
 /* ---- state (only touched from the main loop) ------------------------------------------- */
-static lut_mode_t s_mode     = MODE_SINE; /* the one that looks like a sine per phase */
+/* DPWM = the AN3453 table (Fig. 2-3 / 4-1): bottom-clamped, offset 0, so duty goes smoothly to
+ * 0 % as m -> 0. sine / svpwm sit at 50 % duty for any m > 0 (fine with complementary low sides,
+ * but with the low sides held off that means every high side on half the time). */
+static lut_mode_t s_mode     = MODE_DPWM;
 static uint32_t   s_freq_hz  = FREQ_DEFAULT_HZ;
 static uint32_t   s_mod_pm   = MOD_DEFAULT_PM;
 static bool       s_reverse  = false;
@@ -354,10 +361,10 @@ static void pwm_step(void)
         return;
     }
     s_phase += s_phase_inc;
-    if (s_mod_pm == 0U)
+    if (s_mod_pm < MOD_OFF_PM)
     {
-        /* zero throttle = all outputs OFF (as motor_control does). Otherwise sine/svpwm sit at
-         * 50 % duty on all three phases: identical centre-aligned pulses, all on together. */
+        /* (near) zero throttle = all outputs OFF (as motor_control does). Otherwise sine/svpwm sit
+         * at 50 % duty on all three phases: identical centre-aligned pulses, all on together. */
         write_outputs(0U, 0U, 0U);
         digitalWriteFast(PIN_SYNC, (s_phase < 0x80000000UL) ? HIGH : LOW);
         return;
@@ -571,8 +578,9 @@ int main(void)
     s_pot_filt = (uint32_t)analogRead(PIN_POT) << POT_FILTER_SHIFT; /* start the filter settled */
     if ((s_pot_filt >> POT_FILTER_SHIFT) < POT_ABSENT_MAX)
     {
-        s_pot_mode = POT_OFF; /* no throttle: visible sine at MOD_DEFAULT_PM ... */
+        s_pot_mode = POT_OFF; /* no throttle: outputs OFF (m = 0), use ']' to raise m ... */
         s_pot_auto = true;    /* ... until the throttle rises above 0.1 V */
+        s_mod_pm   = 0U;
     }
     else
     {

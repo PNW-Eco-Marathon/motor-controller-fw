@@ -82,3 +82,4 @@ teensy_firmware(blank)
 # Bench test images (not built by default: cmake --build build --target <name>)
 #---------------------------------------------------------------------------------------
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test/sine_lut)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test/hall_log)

@@ -33,6 +33,9 @@
 #define MOTOR_CONTROL_PERIOD_MS   1U    /* throttle read + refresh at 1 kHz */
 
 #define MOTOR_PWM_FREQ_HZ  8000U        /* analogWriteFrequency(..., 8000) */
+/* Measured with test/hall_log (46 magnet poles): 1 shaft turn = 23 electrical cycles = 138 hall
+ * edges, f_electrical = rpm * MOTOR_POLE_PAIRS / 60. */
+#define MOTOR_POLE_PAIRS   23U
 #define MOTOR_THROTTLE_LOW  150         /* 10-bit ADC counts, as in the sketch */
 #define MOTOR_THROTTLE_HIGH 710
 #define MOTOR_HALL_OVERSAMPLE 4U
