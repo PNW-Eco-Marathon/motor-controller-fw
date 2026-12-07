@@ -83,3 +83,4 @@ teensy_firmware(blank)
 #---------------------------------------------------------------------------------------
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test/sine_lut)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test/hall_log)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/test/gates_off)

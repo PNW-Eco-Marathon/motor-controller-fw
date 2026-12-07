@@ -12,8 +12,17 @@
  *   - a phase accumulator advances through the table at SINE_TEST_UPDATE_HZ, so any electrical
  *     frequency works (the app note instead steps once per hall-period/192, same idea)
  *   - duty goes out as PWM on the three HIGH-SIDE gate pins (AH 23, BH 22, CH 4)
- *   - LOW-SIDE gate pins (AL 5, BL 9, CL 10) are held LOW the whole time: no complementary
- *     switching, so even with the power stage populated and powered nothing can shoot through
+ *   - LOW-SIDE gate pins (AL 5, BL 9, CL 10) are held LOW by default. Key 'l' arms the LOW-SIDE
+ *     CLAMP (DPWM mode only): while a phase sits at 0 % duty (120 deg of every cycle in DPWM) its
+ *     low side is switched fully ON, as in AN3453, so the phase is actively held at 0 V.
+ *     No per-period complementary switching: on this board no low pin is the B output of its high
+ *     pin's FlexPWM submodule (CL is not on a FlexPWM at all), so there is no hardware dead time.
+ *     Shoot-through is prevented by break-before-make that is CONFIRMED, never just timed:
+ *       low ON   only when the high side's duty 0 has been LOADED by the FlexPWM (LDOK cleared)
+ *                and one PWM period + LOW_DEAD_NS has passed since that write
+ *       high > 0 only when that phase's low side has been OFF for LOW_DEAD_NS
+ *     and the high duty is forced to 0 for as long as the low side is on. Any delay (USB, burst
+ *     catch-up) can only make the gap longer. Stop, mode change, m -> 0, 'a': low sides OFF first.
  *   - pin 2 = scope trigger: high for the first half of every electrical cycle (phase A at 0 deg)
  *
  * Throttle on pin 15 (A1, the same throttle input as the motor firmware): the Hall throttle, or a
@@ -39,11 +48,15 @@
  *   p           pot mode: off -> amplitude -> frequency -> off
  *   r           reverse phase sequence (A-C-B)
  *   s           stop (all outputs 0) / start
+ *   l           low-side clamp armed / off (default off; acts in DPWM mode with the synced driver)
  *   a           PWM driver: synced centre-aligned (default) <-> plain analogWrite() (old version)
  *   w           print the FlexPWM registers (send the output if the pins stay silent)
  *   u           pin 15 test: floating / held at 0 V / driven by a throttle
  *   d           dump one cycle of A/B/C duty counts as CSV
  *   ?           status + help
+ *   t<n><CR>    FAKE THROTTLE, n = 0..1000 (0.0..100.0 %): replaces pin 15 until released, so a bench
+ *               with only the Teensy can be driven (scripts/fake_throttle.py is a slider for it)
+ *   t<CR>       release the fake throttle: back to pin 15, outputs OFF until it reads > 0.1 V
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -86,6 +99,7 @@
 #define SINE_TEST_PWM_BITS    12U      /* duty 0..4095 (FlexPWM has ~3750 counts at 40 kHz) */
 #define SINE_TEST_PWM_MAX     ((1U << SINE_TEST_PWM_BITS) - 1U)
 #define SINE_TEST_UPDATE_HZ   20000U   /* duty updates per second */
+#define LOW_DEAD_NS           2000U    /* break-before-make gap, far above gate driver + MOSFET turn-off */
 
 #define FREQ_DEFAULT_HZ  50U
 #define FREQ_MIN_HZ      1U
@@ -118,6 +132,14 @@ static uint32_t   s_phase_inc = 0U;
 static pot_mode_t s_pot_mode = POT_AMPLITUDE;
 static bool       s_pot_auto = false; /* OFF only because nothing was seen at boot: hand over on first twist */
 static uint32_t   s_pot_filt = 0U; /* filtered pot, POT_ADC_BITS + POT_FILTER_SHIFT bits */
+
+/* Fake throttle ('t' command): while active it stands in for the pin 15 reading */
+#define FAKE_PM_MAX 1000U
+static bool     s_fake_active  = false;
+static uint32_t s_fake_pm      = 0U;    /* 0..FAKE_PM_MAX = 0..100 % throttle */
+static bool     s_fake_parsing = false; /* 't' seen, collecting digits */
+static bool     s_fake_digits  = false;
+static uint32_t s_fake_acc     = 0U;
 
 /* ---- helpers ----------------------------------------------------------------------------- */
 static uint32_t pot_scale(uint32_t scale);
@@ -201,6 +223,17 @@ static void phase_indices(uint32_t index_a, uint32_t *ib, uint32_t *ic)
 static uint32_t s_pwm_period = 0U;   /* counts per PWM period (IPG clock, no prescaler) */
 static bool     s_pwm_sync   = true; /* true: own centre-aligned synced driver, false: analogWrite() */
 
+/* Low-side clamp state. Times are ARM_DWT_CYCCNT (CPU clock), compared wrap-safe. */
+static const uint8_t s_low_pins[3] = {PIN_AL, PIN_BL, PIN_CL};
+static bool     s_low_enable     = false;   /* 'l': clamp armed (default OFF) */
+static bool     s_low_on[3]      = {false, false, false};
+static bool     s_low_cooling[3] = {false, false, false}; /* turned off, LOW_DEAD_NS not yet over */
+static uint32_t s_low_off_cyc[3] = {0U, 0U, 0U};
+static uint32_t s_written[3]     = {0U, 0U, 0U}; /* high duties of the LAST write_outputs() */
+static uint32_t s_write_cyc      = 0U;           /* when that write armed LDOK */
+static uint32_t s_period_cyc     = 0U;           /* one PWM period in CPU cycles */
+static uint32_t s_dead_cyc       = 0U;           /* LOW_DEAD_NS in CPU cycles */
+
 /* Wait (max 1 ms) until the previous LDOK has been taken at a period boundary, so a CLDOK
  * never collides with a pending LDOK of the same submodule. */
 static void pwm_wait_loaded(void)
@@ -239,6 +272,10 @@ static void pwm_sm_config(IMXRT_FLEXPWM_t *p, uint32_t sm, uint16_t ctrl2)
 
 static void write_outputs(uint32_t a, uint32_t b, uint32_t c)
 {
+    s_written[0] = a;
+    s_written[1] = b;
+    s_written[2] = c;
+    s_write_cyc  = ARM_DWT_CYCCNT;
     if (!s_pwm_sync)
     {
         analogWrite(PIN_AH, (int)a); /* edge-aligned, unsynchronised (the original version) */
@@ -267,6 +304,8 @@ static void pwm_init(void)
 
     analogWriteResolution(SINE_TEST_PWM_BITS); /* for the analogWrite() fallback ('a') */
     s_pwm_period = (uint32_t)((float)F_BUS_ACTUAL / SINE_TEST_PWM_FREQ_HZ + 0.5f); /* 3750 @ 150 MHz */
+    s_period_cyc = (uint32_t)(((uint64_t)s_pwm_period * F_CPU_ACTUAL) / F_BUS_ACTUAL) + 1U; /* round up */
+    s_dead_cyc   = (uint32_t)(((uint64_t)LOW_DEAD_NS * F_CPU_ACTUAL) / 1000000000ULL) + 1U;
     if (!s_pwm_sync)
     {
         return;
@@ -290,9 +329,75 @@ static void pwm_init(void)
     __enable_irq();
 }
 
+/* ---- low-side clamp ----------------------------------------------------------------------
+ * Turning a low side OFF is always safe and done at once. Turning one ON, or giving a high side
+ * duty again, waits for the conditions in the file header. */
+static void lows_all_off(void)
+{
+    const uint32_t now = ARM_DWT_CYCCNT;
+    for (uint32_t p = 0U; p < 3U; p++)
+    {
+        if (s_low_on[p])
+        {
+            digitalWriteFast(s_low_pins[p], LOW);
+            s_low_on[p]      = false;
+            s_low_cooling[p] = true;
+            s_low_off_cyc[p] = now;
+        }
+    }
+}
+
+/* The last write has been loaded by the FlexPWM (no LDOK pending) and a full period + dead time
+ * has passed since it, so whatever pulse the values before it produced has ended >= LOW_DEAD_NS ago. */
+static bool pwm_write_settled(uint32_t now)
+{
+    const bool loaded = ((IMXRT_FLEXPWM4.MCTRL & FLEXPWM_MCTRL_LDOK(PWM4_MASK)) == 0U) &&
+                        ((IMXRT_FLEXPWM2.MCTRL & FLEXPWM_MCTRL_LDOK(PWM2_MASK)) == 0U);
+    return loaded && ((now - s_write_cyc) >= (s_period_cyc + s_dead_cyc));
+}
+
+/* Decide the low sides for this update and zero any high duty that is not allowed yet.
+ * d[] = the duties about to be written; clamp = low sides may be used at all. */
+static void lows_update(uint32_t d[3], bool clamp)
+{
+    const uint32_t now     = ARM_DWT_CYCCNT;
+    const bool     settled = pwm_write_settled(now);
+    for (uint32_t p = 0U; p < 3U; p++)
+    {
+        const bool want = clamp && (d[p] == 0U);
+        if (s_low_on[p])
+        {
+            if (!want)
+            {
+                digitalWriteFast(s_low_pins[p], LOW); /* break first ... */
+                s_low_on[p]      = false;
+                s_low_cooling[p] = true;
+                s_low_off_cyc[p] = now;
+            }
+            d[p] = 0U; /* ... high stays off this update either way */
+            continue;
+        }
+        if (s_low_cooling[p])
+        {
+            if ((now - s_low_off_cyc[p]) < s_dead_cyc)
+            {
+                d[p] = 0U; /* ... make only after the dead time */
+                continue;
+            }
+            s_low_cooling[p] = false;
+        }
+        if (want && settled && (s_written[p] == 0U))
+        {
+            digitalWriteFast(s_low_pins[p], HIGH); /* high side's 0 is loaded and its pulse long over */
+            s_low_on[p] = true;
+        }
+    }
+}
+
 /* Switch between the synced centre-aligned driver and plain analogWrite() (key 'a') */
 static void pwm_select(bool sync)
 {
+    lows_all_off(); /* the clamp only runs with the synced driver */
     write_outputs(0U, 0U, 0U);
     s_pwm_sync = sync;
     if (sync)
@@ -361,28 +466,31 @@ static void pwm_step(void)
         return;
     }
     s_phase += s_phase_inc;
-    if (s_mod_pm < MOD_OFF_PM)
+    uint32_t d[3] = {0U, 0U, 0U};
+    /* (near) zero throttle = all outputs OFF, high AND low sides (as motor_control does). Otherwise
+     * sine/svpwm sit at 50 % duty on all three phases: identical centre-aligned pulses, all on together. */
+    const bool active = (s_mod_pm >= MOD_OFF_PM);
+    if (active)
     {
-        /* (near) zero throttle = all outputs OFF (as motor_control does). Otherwise sine/svpwm sit
-         * at 50 % duty on all three phases: identical centre-aligned pulses, all on together. */
-        write_outputs(0U, 0U, 0U);
-        digitalWriteFast(PIN_SYNC, (s_phase < 0x80000000UL) ? HIGH : LOW);
-        return;
+        const uint32_t ia = (uint32_t)(((uint64_t)s_phase * SINE_LUT_STEPS) >> 32);
+        uint32_t       ib = 0U;
+        uint32_t       ic = 0U;
+        phase_indices(ia, &ib, &ic);
+        d[0] = duty_at(ia);
+        d[1] = duty_at(ib);
+        d[2] = duty_at(ic);
     }
-    const uint32_t ia = (uint32_t)(((uint64_t)s_phase * SINE_LUT_STEPS) >> 32);
-    uint32_t       ib = 0U;
-    uint32_t       ic = 0U;
-    phase_indices(ia, &ib, &ic);
-    write_outputs(duty_at(ia), duty_at(ib), duty_at(ic));
+    lows_update(d, active && s_low_enable && s_pwm_sync && (s_mode == MODE_DPWM));
+    write_outputs(d[0], d[1], d[2]);
     digitalWriteFast(PIN_SYNC, (s_phase < 0x80000000UL) ? HIGH : LOW);
 }
 
 static void print_status(void)
 {
-    out_printf("\r\nsine_test: mode=%s f=%lu Hz m=%lu.%03lu seq=%s %s throttle->%s %lu mV (%lu%%) | LUT %u steps, PWM %lu Hz %u-bit, update %u Hz\r\n",
+    out_printf("\r\nsine_test: mode=%s f=%lu Hz m=%lu.%03lu seq=%s %s throttle(%s)->%s %lu mV (%lu%%) | LUT %u steps, PWM %lu Hz %u-bit, update %u Hz\r\n",
                s_names[s_mode], (unsigned long)s_freq_hz, (unsigned long)(s_mod_pm / 1000U),
                (unsigned long)(s_mod_pm % 1000U), s_reverse ? "A-C-B" : "A-B-C", s_running ? "RUNNING" : "STOPPED",
-               s_pot_names[s_pot_mode], (unsigned long)(((s_pot_filt >> POT_FILTER_SHIFT) * 3300U) / POT_ADC_MAX),
+               s_fake_active ? "FAKE" : "pin15", s_pot_names[s_pot_mode], (unsigned long)(((s_pot_filt >> POT_FILTER_SHIFT) * 3300U) / POT_ADC_MAX),
                (unsigned long)pot_scale(100U),
                (unsigned)SINE_LUT_STEPS, (unsigned long)SINE_TEST_PWM_FREQ_HZ, (unsigned)SINE_TEST_PWM_BITS,
                (unsigned)SINE_TEST_UPDATE_HZ);
@@ -398,7 +506,13 @@ static void print_status(void)
     {
         out_printf("  pwm: analogWrite() edge-aligned, NOT synchronised (press 'a' for sync)\r\n");
     }
-    out_printf("  1/2/3 mode  +/- 5Hz  }/{ 50Hz  ]/[ m+-0.05  p throttle mode  r reverse  s stop/start  a pwm driver  w regs  u pin15 test  d dump  ? help\r\n");
+    const bool clamp_live = s_low_enable && s_pwm_sync && (s_mode == MODE_DPWM);
+    out_printf("  low sides: %s  (on now: A=%u B=%u C=%u)\r\n",
+               !s_low_enable ? "OFF (press 'l' to arm the DPWM clamp)"
+               : clamp_live  ? "CLAMP ARMED: a low side is ON while its phase is at 0 % duty"
+                             : "armed but inactive: needs DPWM mode (3) and the sync driver",
+               (unsigned)s_low_on[0], (unsigned)s_low_on[1], (unsigned)s_low_on[2]);
+    out_printf("  1/2/3 mode  +/- 5Hz  }/{ 50Hz  ]/[ m+-0.05  p throttle mode  r reverse  s stop/start  l low sides  a pwm driver  w regs  u pin15 test  d dump  ? help\r\n");
     usb_serial_flush_output();
 }
 
@@ -471,8 +585,18 @@ static void throttle_pin_test(void)
 
 static bool pot_service(void)
 {
-    const uint32_t raw = (uint32_t)analogRead(PIN_POT);
-    s_pot_filt         = s_pot_filt + raw - (s_pot_filt >> POT_FILTER_SHIFT);
+    if (s_fake_active)
+    {
+        /* noise-free: no filtering, the slider position applies at once.
+         * 0 % = THROTTLE_LOW, which pot_scale() already maps to 0 */
+        const uint32_t raw = THROTTLE_LOW + ((s_fake_pm * (THROTTLE_HIGH - THROTTLE_LOW)) / FAKE_PM_MAX);
+        s_pot_filt         = raw << POT_FILTER_SHIFT;
+    }
+    else
+    {
+        const uint32_t raw = (uint32_t)analogRead(PIN_POT);
+        s_pot_filt         = s_pot_filt + raw - (s_pot_filt >> POT_FILTER_SHIFT);
+    }
 
     if (s_pot_auto && ((s_pot_filt >> POT_FILTER_SHIFT) > POT_ABSENT_MAX))
     {
@@ -500,6 +624,70 @@ static bool pot_service(void)
         }
     }
     return false;
+}
+
+/* Same start as at boot: read pin 15 settled; if nothing is there (< 0.1 V) outputs OFF until it rises */
+static void pot_start(void)
+{
+    s_pot_filt = (uint32_t)analogRead(PIN_POT) << POT_FILTER_SHIFT;
+    if ((s_pot_filt >> POT_FILTER_SHIFT) < POT_ABSENT_MAX)
+    {
+        s_pot_mode = POT_OFF;
+        s_pot_auto = true;
+        s_mod_pm   = 0U;
+    }
+    else
+    {
+        (void)pot_service();
+    }
+}
+
+/* Fake throttle parser: "t<digits><CR/LF>" sets it, "t<CR/LF>" releases it.
+ * Returns true when the character was used here (it must not go to handle_command()). */
+static bool fake_rx(int c)
+{
+    if (!s_fake_parsing)
+    {
+        if (c != 't')
+        {
+            return false;
+        }
+        s_fake_parsing = true;
+        s_fake_digits  = false;
+        s_fake_acc     = 0U;
+        return true;
+    }
+    if ((c >= '0') && (c <= '9'))
+    {
+        if (s_fake_acc <= FAKE_PM_MAX) /* stop growing once out of range, no overflow */
+        {
+            s_fake_acc = (s_fake_acc * 10U) + (uint32_t)(c - '0');
+        }
+        s_fake_digits = true;
+        return true;
+    }
+
+    s_fake_parsing = false;
+    if (s_fake_digits)
+    {
+        s_fake_pm = (s_fake_acc > FAKE_PM_MAX) ? FAKE_PM_MAX : s_fake_acc;
+        if (!s_fake_active)
+        {
+            s_fake_active = true;
+            s_pot_auto    = false;
+            if (s_pot_mode == POT_OFF)
+            {
+                s_pot_mode = POT_AMPLITUDE; /* the slider owns the amplitude, like a real throttle */
+            }
+        }
+    }
+    else if (s_fake_active)
+    {
+        s_fake_active = false;
+        pot_start(); /* back to pin 15, safe start: floating pin = outputs OFF */
+    }
+    (void)pot_service(); /* apply now, not at the next 10 ms pot tick */
+    return (c == '\r') || (c == '\n'); /* any other terminator is a normal command: pass it on */
 }
 
 static void handle_command(int c)
@@ -531,8 +719,16 @@ static void handle_command(int c)
             s_running = !s_running;
             if (!s_running)
             {
+                lows_all_off();
                 write_outputs(0U, 0U, 0U);
                 digitalWriteFast(PIN_SYNC, LOW);
+            }
+            break;
+        case 'l':
+            s_low_enable = !s_low_enable;
+            if (!s_low_enable)
+            {
+                lows_all_off();
             }
             break;
         case 'd': dump_lut(); return;
@@ -575,17 +771,9 @@ int main(void)
 
     analogReadResolution(POT_ADC_BITS);
     analogReadAveraging(4U);
-    s_pot_filt = (uint32_t)analogRead(PIN_POT) << POT_FILTER_SHIFT; /* start the filter settled */
-    if ((s_pot_filt >> POT_FILTER_SHIFT) < POT_ABSENT_MAX)
-    {
-        s_pot_mode = POT_OFF; /* no throttle: outputs OFF (m = 0), use ']' to raise m ... */
-        s_pot_auto = true;    /* ... until the throttle rises above 0.1 V */
-        s_mod_pm   = 0U;
-    }
-    else
-    {
-        (void)pot_service(); /* throttle present: it sets the amplitude from the start */
-    }
+    /* no throttle (< 0.1 V): outputs OFF (m = 0), use ']' or the fake throttle, until pin 15 rises
+     * above 0.1 V; throttle present: it sets the amplitude from the start */
+    pot_start();
 
     const uint32_t cycles_per_update = F_CPU_ACTUAL / SINE_TEST_UPDATE_HZ;
     uint32_t       next_update       = ARM_DWT_CYCCNT + cycles_per_update;
@@ -615,8 +803,16 @@ int main(void)
 
         if (usb_serial_available() > 0)
         {
-            handle_command(usb_serial_getchar());
-            next_update = ARM_DWT_CYCCNT + cycles_per_update; /* don't burst-catch-up after printing */
+            const int c = usb_serial_getchar();
+            if (fake_rx(c))
+            {
+                pot_changed = true; /* status follows the slider (rate-limited below) */
+            }
+            else
+            {
+                handle_command(c);
+                next_update = ARM_DWT_CYCCNT + cycles_per_update; /* don't burst-catch-up after printing */
+            }
         }
 
         const uint32_t now = millis();
