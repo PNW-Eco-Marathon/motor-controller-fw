@@ -79,7 +79,7 @@ class Doc(BaseDocTemplate):
     def __init__(self, fn, **kw):
         super().__init__(fn, pagesize=letter, leftMargin=0.75 * inch, rightMargin=0.75 * inch,
                          topMargin=0.7 * inch, bottomMargin=0.7 * inch,
-                         title="SEM motor controller firmware: equations and architecture",
+                         title="SEM motor controller firmware: equations, architecture and implementation",
                          author="SEM motor controller team", **kw)
         fr = Frame(self.leftMargin, self.bottomMargin, self.width, self.height, id="f")
         self.addPageTemplates([PageTemplate(id="p", frames=[fr], onPage=self.footer)])
@@ -88,7 +88,7 @@ class Doc(BaseDocTemplate):
         c.saveState()
         c.setFont("Body", 7.5)
         c.setFillColor(MUTED)
-        c.drawString(self.leftMargin, 0.42 * inch, "SEM motor controller firmware (Teensy 4.0): equations and architecture")
+        c.drawString(self.leftMargin, 0.42 * inch, "SEM motor controller firmware (Teensy 4.0): equations, architecture and implementation")
         c.drawRightString(letter[0] - self.rightMargin, 0.42 * inch, f"{doc.page}")
         c.restoreState()
 
@@ -379,13 +379,15 @@ def i(v):  # italic math variable
 story = []
 story.append(Spacer(1, 30))
 story.append(P("SEM motor controller firmware", "title"))
-story.append(P("How it works, and every equation it uses (Teensy 4.0, branch samudra_dev)", "subtitle"))
+story.append(P("How it works, every equation it uses, and how the program is built from A to Z (Teensy 4.0, branch test)", "subtitle"))
 story.append(P(
     "Section 1 explains in plain terms what the controller does: how it turns the motor, what happens at power-up, how it "
     "protects itself, how it measures current, and how the work is split up inside the Teensy. Sections 2 and 3 then list "
     "every equation the firmware uses, with its symbols, the real constants from the code, a worked example and the "
     "function where it lives. Section 3.2 shows how the current-sense shunt and amplifier gain are chosen and checks the "
-    "values in the code against those rules."))
+    "values in the code against those rules. Sections 6 to 19 walk through the whole program for a new team member: "
+    "the build, the boot order, the RTOS tasks and priorities, every module with real code excerpts, the USB protocol, "
+    "the PC tools, the bench tests, how to change things, troubleshooting and a glossary."))
 story.append(Spacer(1, 6))
 toc = TableOfContents()
 toc.levelStyles = [S["toc1"], S["toc2"]]
@@ -675,6 +677,10 @@ story.append(ref_table([
     ["Hall vote tie rule (E4)", "2 of 4 counts as 1; harmless with clean halls, slightly biased with noisy ones."],
     ["EEPROM area after reflashing", "Expected to survive Teensy Loader; check the status line shows table=flash after a reflash."],
 ], [2.0 * inch, W - 2.0 * inch]))
+
+# ---- 6..19 implementation chapters (docs/implementation_chapters.py)
+from implementation_chapters import chapters  # noqa: E402
+story.extend(chapters(globals()))
 
 
 def build():
